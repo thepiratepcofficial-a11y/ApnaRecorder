@@ -25,6 +25,9 @@ public sealed class RecordingSettings
     /// <summary>Screen area for Monitor / AllMonitors / Region, in physical pixels.</summary>
     public Rectangle Area { get; set; }
 
+    /// <summary>Monitor number (0 = first) for the fast Desktop Duplication capture.</summary>
+    public int MonitorIndex { get; set; }
+
     /// <summary>Window handle for CaptureKind.Window.</summary>
     public IntPtr WindowHandle { get; set; }
 
