@@ -256,7 +256,16 @@ public sealed class MainForm : Form
             _start.Enabled = false;
             return;
         }
-        _encoder = await Ffmpeg.ProbeEncoderAsync(_ffmpegPath);
+        try
+        {
+            _encoder = await Ffmpeg.ProbeEncoderAsync(_ffmpegPath);
+        }
+        catch (Exception ex)
+        {
+            _encoderLabel.Text = "Encoder: blocked by Windows";
+            _status.Text = FriendlyError(ex);
+            return;
+        }
         _encoderLabel.Text = _encoder == null
             ? "Encoder: none worked on this PC"
             : $"Encoder: {Ffmpeg.FriendlyEncoderName(_encoder)} (auto-detected)";
@@ -349,7 +358,7 @@ public sealed class MainForm : Form
         catch (Exception ex)
         {
             _status.Text = "Could not start.";
-            MessageBox.Show(this, ex.Message, "ApnaRecorder", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            MessageBox.Show(this, FriendlyError(ex), "ApnaRecorder", MessageBoxButtons.OK, MessageBoxIcon.Warning);
         }
     }
 
@@ -436,6 +445,19 @@ public sealed class MainForm : Form
             _zoomBusy = false;
             _zoom.Enabled = _engine is { IsRecording: true };
         }
+    }
+
+    /// <summary>Turns the Windows "Application Control policy has blocked this file"
+    /// error (Smart App Control vs unsigned ffmpeg.exe from a downloaded zip)
+    /// into steps the user can actually follow.</summary>
+    private static string FriendlyError(Exception ex)
+    {
+        if (ex.Message.Contains("Application Control policy", StringComparison.OrdinalIgnoreCase))
+            return "Windows blocked ffmpeg.exe (Smart App Control, because the app is not code-signed yet).\n\n" +
+                   "Fix: install ApnaRecorder with ApnaRecorder-Setup.exe instead of the portable zip. " +
+                   "If you use the zip, right-click the downloaded zip > Properties > tick Unblock > OK, " +
+                   "then extract it again into a fresh folder and run ApnaRecorder.exe from there.";
+        return ex.Message;
     }
 
     private void UpdateTimer()
