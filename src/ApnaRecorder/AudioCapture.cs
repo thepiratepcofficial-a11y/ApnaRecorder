@@ -56,6 +56,9 @@ public sealed class AudioTrackRecorder : IDisposable
     public string FilePath { get; }
     public DateTime StartedAtUtc { get; private set; }
 
+    /// <summary>Recent peak level 0..1 (decays), for the animated level bars.</summary>
+    public float PeakLevel { get; private set; }
+
     private AudioTrackRecorder(WasapiCapture capture, string filePath)
     {
         _capture = capture;
@@ -85,6 +88,13 @@ public sealed class AudioTrackRecorder : IDisposable
         {
             if (_stopped) return;
             PadSilenceTo(_clock.Elapsed);
+            float peak = PeakLevel * 0.85f;
+            for (int i = 0; i + 3 < e.BytesRecorded; i += 16)
+            {
+                float sample = Math.Abs(BitConverter.ToSingle(e.Buffer, i));
+                if (sample > peak) peak = sample;
+            }
+            PeakLevel = Math.Min(1f, peak);
             _writer.Write(e.Buffer, 0, e.BytesRecorded);
             _bytesWritten += e.BytesRecorded;
         }
