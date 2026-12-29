@@ -14,15 +14,15 @@ if (Test-Path (Join-Path $Destination "ffmpeg.exe")) {
     exit 0
 }
 
-Write-Host "Finding latest BtbN FFmpeg LGPL shared build..."
+Write-Host "Finding latest BtbN FFmpeg LGPL static build (single ffmpeg.exe, small download)..."
 $headers = @{ "User-Agent" = "ApnaRecorder-build" }
 $release = Invoke-RestMethod -Headers $headers `
     -Uri "https://api.github.com/repos/BtbN/FFmpeg-Builds/releases/tags/latest"
 
 $asset = $release.assets |
-    Where-Object { $_.name -match "win64-lgpl-shared.*\.zip$" } |
+    Where-Object { $_.name -match "win64-lgpl\.zip$" } |
     Select-Object -First 1
-if (-not $asset) { throw "No win64-lgpl-shared asset found in the latest BtbN release." }
+if (-not $asset) { throw "No win64-lgpl (static) asset found in the latest BtbN release." }
 
 $zip = Join-Path $env:TEMP $asset.name
 Write-Host "Downloading $($asset.name) ..."
@@ -36,7 +36,8 @@ $bin = Get-ChildItem $extract -Recurse -Filter "ffmpeg.exe" | Select-Object -Fir
 if (-not $bin) { throw "ffmpeg.exe not found inside $($asset.name)" }
 
 New-Item -ItemType Directory -Force -Path $Destination | Out-Null
-Copy-Item (Join-Path $bin.Directory.FullName "*") $Destination -Recurse -Force
+# Only ffmpeg.exe is needed (not ffplay/ffprobe): keeps the download small.
+Copy-Item $bin.FullName $Destination -Force
 
 # Keep FFmpeg's licence file with the binaries, as LGPL requires.
 $licence = Get-ChildItem $extract -Recurse -Filter "LICENSE*" | Select-Object -First 1
