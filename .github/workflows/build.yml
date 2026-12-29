@@ -76,6 +76,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: >
+          gh release upload ${{ github.ref_name }} installer/Output/ApnaRecorder-Setup.exe ApnaRecorder-windows-x64.zip --clobber ||
           gh release create ${{ github.ref_name }} installer/Output/ApnaRecorder-Setup.exe ApnaRecorder-windows-x64.zip
           --title "ApnaRecorder ${{ github.ref_name }}"
-          --notes "Free and open-source HD screen recorder for Windows. Download the zip, extract it, run ApnaRecorder.exe. No licence key, no ads, no tracking."
+          --notes "Free and open-source HD screen recorder for Windows. Download ApnaRecorder-Setup.exe and install. No licence key, no ads, no tracking."
