@@ -29,11 +29,11 @@ public sealed class MainForm : Form
 
     private readonly CheckBox _micOn = new() { Text = "Microphone", Checked = true, AutoSize = true };
     private readonly ComboBox _micDevice = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 300 };
-    private readonly TrackBar _micVolume = new() { Minimum = 0, Maximum = 150, Value = 100, Width = 140, TickFrequency = 50 };
+    private readonly TrackBar _micVolume = new() { Minimum = 0, Maximum = 150, Value = 100, Width = 140, Height = 32, TickFrequency = 50 };
 
     private readonly CheckBox _systemOn = new() { Text = "System audio (speakers)", Checked = true, AutoSize = true };
     private readonly ComboBox _systemDevice = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 300 };
-    private readonly TrackBar _systemVolume = new() { Minimum = 0, Maximum = 150, Value = 100, Width = 140, TickFrequency = 50 };
+    private readonly TrackBar _systemVolume = new() { Minimum = 0, Maximum = 150, Value = 100, Width = 140, Height = 32, TickFrequency = 50 };
 
     private readonly CheckBox _webcamOn = new() { Text = "Webcam picture-in-picture", AutoSize = true };
     private readonly ComboBox _webcamDevice = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 300 };
@@ -78,7 +78,7 @@ public sealed class MainForm : Form
     public MainForm()
     {
         Text = "ApnaRecorder - free HD screen recorder";
-        ClientSize = new Size(760, 860);
+        ClientSize = new Size(760, 940);
         MinimumSize = new Size(720, 760);
         StartPosition = FormStartPosition.CenterScreen;
         BackColor = Color.FromArgb(245, 246, 248);
@@ -145,7 +145,7 @@ public sealed class MainForm : Form
                 Controls.Add(c);
                 x += c.Width + 10;
             }
-            y += 34;
+            y += 42;
         }
 
         Heading("What to record");
