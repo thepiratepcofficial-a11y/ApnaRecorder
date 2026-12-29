@@ -5,7 +5,7 @@
 ; "More info -> Run anyway" on first install.
 
 #define AppName "ApnaRecorder"
-#define AppVersion "0.3.1"
+#define AppVersion "0.4.0"
 #define AppExe "ApnaRecorder.exe"
 
 [Setup]
