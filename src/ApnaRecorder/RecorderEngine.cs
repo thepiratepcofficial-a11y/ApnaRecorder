@@ -45,6 +45,7 @@ public sealed class RecorderEngine : IDisposable
     public bool IsPaused { get; private set; }
     public bool IsZoomed { get; private set; }
     public bool IsWebcamOn { get; private set; }
+    private bool _useDesktopDuplication;
     public TimeSpan Elapsed => _elapsedBeforeCurrentSegment +
         (IsRecording && !IsPaused ? DateTime.UtcNow - _segmentVideoStartedUtc : TimeSpan.Zero);
     private TimeSpan _elapsedBeforeCurrentSegment = TimeSpan.Zero;
@@ -58,6 +59,9 @@ public sealed class RecorderEngine : IDisposable
         settings.Encoder ??= await Ffmpeg.ProbeEncoderAsync(_ffmpegPath)
             ?? throw new InvalidOperationException(
                 "No H.264 encoder worked on this PC. Please check that FFmpeg is the bundled LGPL build.");
+
+        _useDesktopDuplication = settings.Kind is CaptureKind.Monitor or CaptureKind.Region
+            && await Ffmpeg.ProbeDesktopDuplicationAsync(_ffmpegPath);
 
         Directory.CreateDirectory(settings.OutputFolder);
         _sessionFolder = Path.Combine(settings.OutputFolder, ".apna-temp",
@@ -137,7 +141,10 @@ public sealed class RecorderEngine : IDisposable
     public async Task<bool> RecenterZoomIfMouseOutsideAsync(Point mousePosition)
     {
         if (!IsRecording || IsPaused || !IsZoomed || _settings == null) return false;
-        if (_zoomArea.Contains(mousePosition)) return false;
+        var margin = new Rectangle(
+            _zoomArea.X - _zoomArea.Width / 4, _zoomArea.Y - _zoomArea.Height / 4,
+            _zoomArea.Width * 3 / 2, _zoomArea.Height * 3 / 2);
+        if (margin.Contains(mousePosition)) return false;
 
         await CloseSegmentAsync();
         _zoomArea = ZoomAreaAround(mousePosition, _settings.ZoomFactor);
@@ -320,44 +327,64 @@ public sealed class RecorderEngine : IDisposable
     {
         var sb = new StringBuilder();
         sb.Append("-hide_banner -loglevel error -y ");
-        sb.Append("-f gdigrab ");
-        sb.Append(CultureInfo.InvariantCulture, $"-framerate {s.Fps} ");
-        sb.Append(s.RecordCursor ? "-draw_mouse 1 " : "-draw_mouse 0 ");
 
-        string input;
-        if (s.Kind == CaptureKind.Window)
+        // Fast path: Desktop Duplication (GPU) - smooth mouse, low CPU.
+        // Fallback: GDI capture for windows / all-monitors / old PCs.
+        bool dda = _useDesktopDuplication && s.Kind is CaptureKind.Monitor or CaptureKind.Region;
+        string crop = "";
+        if (dda)
         {
-            input = $"hwnd={s.WindowHandle.ToInt64()}";
+            sb.Append(CultureInfo.InvariantCulture,
+                $"-f lavfi -i \"ddagrab=output_idx={s.MonitorIndex}:framerate={s.Fps}:" +
+                $"draw_mouse={(s.RecordCursor ? 1 : 0)}\" ");
+            if (s.Kind == CaptureKind.Region)
+            {
+                // Crop inside the monitor picture (offsets relative to it).
+                var monitor = Screen.AllScreens.ElementAtOrDefault(s.MonitorIndex)?.Bounds
+                              ?? Screen.PrimaryScreen!.Bounds;
+                int cx = Math.Max(0, s.Area.X - monitor.X);
+                int cy = Math.Max(0, s.Area.Y - monitor.Y);
+                crop = $"crop={Even(s.Area.Width)}:{Even(s.Area.Height)}:{cx}:{cy},";
+            }
         }
         else
         {
-            // Monitor / all monitors / region: fixed rectangle of the desktop.
-            // Offsets are relative to the primary monitor's top-left corner,
-            // so monitors left of / above the primary have negative offsets.
-            sb.Append(CultureInfo.InvariantCulture,
-                $"-offset_x {s.Area.X} -offset_y {s.Area.Y} -video_size {Even(s.Area.Width)}x{Even(s.Area.Height)} ");
-            input = "desktop";
+            sb.Append("-f gdigrab ");
+            sb.Append(CultureInfo.InvariantCulture, $"-framerate {s.Fps} ");
+            sb.Append(s.RecordCursor ? "-draw_mouse 1 " : "-draw_mouse 0 ");
+            string input;
+            if (s.Kind == CaptureKind.Window)
+            {
+                input = $"hwnd={s.WindowHandle.ToInt64()}";
+            }
+            else
+            {
+                sb.Append(CultureInfo.InvariantCulture,
+                    $"-offset_x {s.Area.X} -offset_y {s.Area.Y} -video_size {Even(s.Area.Width)}x{Even(s.Area.Height)} ");
+                input = "desktop";
+            }
+            sb.Append($"-i {input} ");
         }
-        sb.Append($"-i {input} ");
 
         var (targetW, targetH) = TargetSize(s);
+        string screenChain = (dda ? "hwdownload,format=bgra," + crop : "") +
+                             $"scale={targetW}:{targetH}:flags=bilinear,format=yuv420p";
         if (s.WebcamEnabled && !string.IsNullOrEmpty(s.WebcamDeviceName))
         {
             // Webcam picture-in-picture, bottom-right corner of the same video.
-            sb.Append("-thread_queue_size 512 -f dshow -video_size 640x360 -framerate 30 ");
+            sb.Append("-f dshow -video_size 640x360 -framerate 30 ");
             sb.Append($"-i video={Ffmpeg.Quote(s.WebcamDeviceName)} ");
             int camW = Math.Clamp(targetW / 5, 240, 480);
             int camH = Even(camW * 9 / 16);
             sb.Append(CultureInfo.InvariantCulture,
-                $"-filter_complex \"[0:v]fps={s.Fps},scale={targetW}:{targetH}:flags=lanczos,format=yuv420p[bg];" +
+                $"-filter_complex \"[0:v]{screenChain}[bg];" +
                 $"[1:v]scale={camW}:{camH}:force_original_aspect_ratio=decrease," +
                 $"pad={camW}:{camH}:(ow-iw)/2:(oh-ih)/2,format=yuv420p[cam];" +
                 $"[bg][cam]overlay=W-w-16:H-h-16[v]\" -map \"[v]\" ");
         }
         else
         {
-            sb.Append(CultureInfo.InvariantCulture,
-                $"-vf \"fps={s.Fps},scale={targetW}:{targetH}:flags=lanczos,format=yuv420p\" ");
+            sb.Append($"-vf \"{screenChain}\" ");
         }
 
         int kbps = Ffmpeg.BitrateKbps(targetW, targetH, s.Fps, s.Quality);
