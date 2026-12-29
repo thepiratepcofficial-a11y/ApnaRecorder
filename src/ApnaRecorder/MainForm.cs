@@ -454,7 +454,8 @@ public sealed class MainForm : Form
             _ = _engine.RecenterZoomIfMouseOutsideAsync(Cursor.Position)
                 .ContinueWith(task =>
                 {
-                    if (task.Result) _lastZoomRecenterUtc = DateTime.UtcNow;
+                    if (task.Status == TaskStatus.RanToCompletion && task.Result)
+                        _lastZoomRecenterUtc = DateTime.UtcNow;
                     _zoomBusy = false;
                 }, TaskScheduler.FromCurrentSynchronizationContext());
         }
@@ -585,17 +586,20 @@ public sealed class MainForm : Form
         base.OnHandleDestroyed(e);
     }
 
-    protected override async void WndProc(ref Message m)
+    protected override void WndProc(ref Message m)
     {
         const int WM_HOTKEY = 0x0312;
         if (m.Msg == WM_HOTKEY)
         {
+            // WndProc itself cannot be async (ref parameter), so the hotkey
+            // work runs as a fire-and-forget task; each handler catches its
+            // own errors and shows them to the user.
             switch (m.WParam.ToInt32())
             {
-                case HotkeyStart: await StartRecordingAsync(); return;
-                case HotkeyPause: await PauseOrResumeAsync(); return;
-                case HotkeyStop: await StopRecordingAsync(); return;
-                case HotkeyZoom: await ToggleZoomAsync(); return;
+                case HotkeyStart: _ = StartRecordingAsync(); return;
+                case HotkeyPause: _ = PauseOrResumeAsync(); return;
+                case HotkeyStop: _ = StopRecordingAsync(); return;
+                case HotkeyZoom: _ = ToggleZoomAsync(); return;
             }
         }
         base.WndProc(ref m);
