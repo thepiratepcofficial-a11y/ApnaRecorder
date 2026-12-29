@@ -38,6 +38,14 @@ jobs:
         run: |
           Copy-Item LICENSE, THIRD-PARTY-NOTICES.md, README.md ./publish/
 
+      - name: Build installer (ApnaRecorder-Setup.exe)
+        shell: pwsh
+        run: |
+          $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress }
+          & $iscc installer\ApnaRecorder.iss
+          if ($LASTEXITCODE -ne 0) { throw "Inno Setup failed" }
+
       - name: Zip portable package
         shell: pwsh
         run: Compress-Archive -Path ./publish/* -DestinationPath ApnaRecorder-windows-x64.zip -Force
@@ -46,7 +54,9 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: ApnaRecorder-windows-x64
-          path: ApnaRecorder-windows-x64.zip
+          path: |
+            ApnaRecorder-windows-x64.zip
+            installer/Output/ApnaRecorder-Setup.exe
 
       - name: Publish GitHub Release (only on version tags like v0.1.0)
         if: startsWith(github.ref, 'refs/tags/v')
@@ -54,6 +64,6 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: >
-          gh release create ${{ github.ref_name }} ApnaRecorder-windows-x64.zip
+          gh release create ${{ github.ref_name }} installer/Output/ApnaRecorder-Setup.exe ApnaRecorder-windows-x64.zip
           --title "ApnaRecorder ${{ github.ref_name }}"
           --notes "Free and open-source HD screen recorder for Windows. Download the zip, extract it, run ApnaRecorder.exe. No licence key, no ads, no tracking."
