@@ -46,6 +46,8 @@ public sealed class RecorderEngine : IDisposable
     public bool IsZoomed { get; private set; }
     public bool IsWebcamOn { get; private set; }
     private bool _useDesktopDuplication;
+    public float MicLevel => _mic?.PeakLevel ?? 0;
+    public float SystemLevel => _system?.PeakLevel ?? 0;
     public TimeSpan Elapsed => _elapsedBeforeCurrentSegment +
         (IsRecording && !IsPaused ? DateTime.UtcNow - _segmentVideoStartedUtc : TimeSpan.Zero);
     private TimeSpan _elapsedBeforeCurrentSegment = TimeSpan.Zero;
@@ -249,6 +251,7 @@ public sealed class RecorderEngine : IDisposable
         };
         _segmentVideoStartedUtc = DateTime.UtcNow;
         _videoProcess.Start();
+        try { _videoProcess.PriorityClass = ProcessPriorityClass.BelowNormal; } catch { /* keep default */ }
         _videoProcess.BeginErrorReadLine();
         _videoProcess.BeginOutputReadLine();
 
