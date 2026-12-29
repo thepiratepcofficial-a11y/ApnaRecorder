@@ -8,7 +8,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <AssemblyName>ApnaRecorder</AssemblyName>
     <RootNamespace>ApnaRecorder</RootNamespace>
-    <Version>0.2.1</Version>
+    <Version>0.3.0</Version>
     <Description>Free and open-source HD screen recorder for Windows. No ads, no tracking, no licence key.</Description>
     <!-- Lets the project also compile-check on Linux CI; the app itself runs on Windows only. -->
     <EnableWindowsTargeting>true</EnableWindowsTargeting>
