@@ -54,8 +54,8 @@ public sealed class RegionSelectForm : Form
         FormBorderStyle = FormBorderStyle.None;
         Bounds = SystemInformation.VirtualScreen;
         StartPosition = FormStartPosition.Manual;
-        BackColor = Color.Black;
-        Opacity = 0.35;
+        BackColor = Color.Magenta;
+        TransparencyKey = Color.Magenta;
         Cursor = Cursors.Cross;
         TopMost = true;
         KeyPreview = true;
@@ -108,13 +108,52 @@ public sealed class RegionSelectForm : Form
     protected override void OnPaint(PaintEventArgs e)
     {
         base.OnPaint(e);
-        using var pen = new Pen(Color.Red, 2);
-        e.Graphics.DrawRectangle(pen, _selection);
-        if (_selection.Width > 0)
+        var g = e.Graphics;
+        // Dim everything, then punch the selection back to full brightness
+        // by excluding it from the dim layer.
+        using (var dim = new SolidBrush(Color.FromArgb(110, Color.Black)))
         {
-            var text = $"{_selection.Width} x {_selection.Height}   (Esc = cancel)";
-            e.Graphics.DrawString(text, Font, Brushes.White,
-                _selection.X, Math.Max(0, _selection.Y - 20));
+            if (_selection.Width > 0 && _selection.Height > 0)
+            {
+                using var region = new Region(ClientRectangle);
+                region.Exclude(_selection);
+                g.FillRegion(dim, region);
+            }
+            else
+            {
+                g.FillRectangle(dim, ClientRectangle);
+            }
         }
+
+        using var hintFont = new Font("Segoe UI", 14, FontStyle.Bold);
+        var hint = "Drag to select the recording area   ·   Esc = cancel";
+        var hintSize = g.MeasureString(hint, hintFont);
+        var hintBox = new RectangleF((Width - hintSize.Width) / 2 - 14, 24, hintSize.Width + 28, hintSize.Height + 16);
+        using (var back = new SolidBrush(Color.FromArgb(220, 28, 28, 32)))
+            g.FillRectangle(back, hintBox);
+        g.DrawString(hint, hintFont, Brushes.White, hintBox.X + 14, hintBox.Y + 8);
+
+        if (_selection.Width <= 0 || _selection.Height <= 0) return;
+        using var pen = new Pen(Color.FromArgb(255, 110, 40), 3);
+        g.DrawRectangle(pen, _selection);
+        // Corner handles
+        foreach (var corner in new[]
+                 {
+                     new Point(_selection.Left, _selection.Top), new Point(_selection.Right, _selection.Top),
+                     new Point(_selection.Left, _selection.Bottom), new Point(_selection.Right, _selection.Bottom),
+                     new Point(_selection.Left + _selection.Width / 2, _selection.Top),
+                     new Point(_selection.Left + _selection.Width / 2, _selection.Bottom)
+                 })
+        {
+            g.FillRectangle(Brushes.White, corner.X - 5, corner.Y - 5, 10, 10);
+            g.DrawRectangle(pen, corner.X - 5, corner.Y - 5, 10, 10);
+        }
+        var label = $"{_selection.Width} x {_selection.Height}";
+        using var labelFont = new Font("Segoe UI", 12, FontStyle.Bold);
+        var labelSize = g.MeasureString(label, labelFont);
+        var labelBox = new RectangleF(_selection.Left, _selection.Bottom + 8, labelSize.Width + 20, labelSize.Height + 10);
+        using (var back = new SolidBrush(Color.FromArgb(230, 28, 28, 32)))
+            g.FillRectangle(back, labelBox);
+        g.DrawString(label, labelFont, Brushes.White, labelBox.X + 10, labelBox.Y + 5);
     }
 }
