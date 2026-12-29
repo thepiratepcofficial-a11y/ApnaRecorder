@@ -17,8 +17,8 @@ public sealed class OverlayBar : Form
         Font = new Font("Consolas", 13, FontStyle.Bold),
         ForeColor = Color.White,
         AutoSize = false,
-        Width = 76,
-        Height = 26,
+        Width = 88,
+        Height = 28,
         TextAlign = ContentAlignment.MiddleCenter
     };
     private readonly Label _dot = new()
@@ -27,19 +27,33 @@ public sealed class OverlayBar : Form
         Font = new Font("Segoe UI", 9, FontStyle.Bold),
         ForeColor = Color.Red,
         AutoSize = false,
-        Width = 76,
-        Height = 20,
+        Width = 88,
+        Height = 22,
         TextAlign = ContentAlignment.MiddleCenter
     };
-    private readonly Button _pause = BarButton("Pause");
-    private readonly Button _zoom = BarButton("Zoom in");
-    private readonly Button _cam = BarButton("Cam off");
-    private readonly Button _stop = BarButton("■ Stop");
+    private readonly Button _pause = BarButton("⏸ Pause");
+    private readonly Button _zoom = BarButton("🔍 Zoom");
+    private readonly Button _cam = BarButton("📷 Cam off");
+    private readonly Button _draw = BarButton("✏ Draw");
+    private readonly Button _stop = BarButton("⏹ Stop");
+    private readonly Label _micBar = new()
+    {
+        Text = "🎙 ░░░░░", ForeColor = Color.LightGreen, AutoSize = false,
+        Width = 76, Height = 20, TextAlign = ContentAlignment.MiddleCenter,
+        Font = new Font("Segoe UI", 9)
+    };
+    private readonly Label _speakerBar = new()
+    {
+        Text = "🔊 ░░░░░", ForeColor = Color.DeepSkyBlue, AutoSize = false,
+        Width = 76, Height = 20, TextAlign = ContentAlignment.MiddleCenter,
+        Font = new Font("Segoe UI", 9)
+    };
 
     public event Action? PauseClicked;
     public event Action? ZoomClicked;
     public event Action? CamClicked;
     public event Action? StopClicked;
+    public event Action? DrawClicked;
 
     [DllImport("user32.dll")] private static extern bool SetWindowDisplayAffinity(IntPtr hWnd, uint affinity);
     private const uint WDA_EXCLUDEFROMCAPTURE = 0x11;
@@ -47,8 +61,8 @@ public sealed class OverlayBar : Form
     private static Button BarButton(string text) => new()
     {
         Text = text,
-        Width = 76,
-        Height = 34,
+        Width = 88,
+        Height = 40,
         FlatStyle = FlatStyle.Flat,
         BackColor = Color.FromArgb(45, 45, 48),
         ForeColor = Color.White,
@@ -63,7 +77,7 @@ public sealed class OverlayBar : Form
         TopMost = true;
         ShowInTaskbar = false;
         StartPosition = FormStartPosition.Manual;
-        ClientSize = new Size(84, 232);
+        ClientSize = new Size(96, 330);
         var area = Screen.PrimaryScreen!.WorkingArea;
         Location = new Point(area.Right - Width - 8, area.Top + 80);
 
@@ -72,6 +86,7 @@ public sealed class OverlayBar : Form
         _zoom.Click += (_, _) => ZoomClicked?.Invoke();
         _cam.Click += (_, _) => CamClicked?.Invoke();
         _stop.Click += (_, _) => StopClicked?.Invoke();
+        _draw.Click += (_, _) => DrawClicked?.Invoke();
 
         var layout = new FlowLayoutPanel
         {
@@ -80,7 +95,7 @@ public sealed class OverlayBar : Form
             Padding = new Padding(4),
             WrapContents = false
         };
-        layout.Controls.AddRange(new Control[] { _dot, _timer, _pause, _zoom, _cam, _stop });
+        layout.Controls.AddRange(new Control[] { _dot, _timer, _micBar, _speakerBar, _pause, _zoom, _cam, _draw, _stop });
         Controls.Add(layout);
 
         // Drag the bar by its background / timer area.
@@ -103,6 +118,15 @@ public sealed class OverlayBar : Form
         base.OnHandleCreated(e);
         // Visible to the user, invisible in the recording.
         SetWindowDisplayAffinity(Handle, WDA_EXCLUDEFROMCAPTURE);
+        // Rounded-corner card look.
+        using var path = new System.Drawing.Drawing2D.GraphicsPath();
+        int r = 18;
+        path.AddArc(0, 0, r, r, 180, 90);
+        path.AddArc(Width - r, 0, r, r, 270, 90);
+        path.AddArc(Width - r, Height - r, r, r, 0, 90);
+        path.AddArc(0, Height - r, r, r, 90, 90);
+        path.CloseFigure();
+        Region = new Region(path);
     }
 
     protected override bool ShowWithoutActivation => true;
@@ -114,13 +138,25 @@ public sealed class OverlayBar : Form
             : $"{t.Minutes:00}:{t.Seconds:00}";
         _dot.Text = paused ? "❚❚ PAUSED" : "● REC";
         _dot.ForeColor = paused ? Color.Orange : Color.Red;
-        _pause.Text = paused ? "Resume" : "Pause";
+        _pause.Text = paused ? "▶ Resume" : "⏸ Pause";
     }
 
-    public void SetZoom(bool zoomed) => _zoom.Text = zoomed ? "Zoom out" : "Zoom in";
+    public void SetZoom(bool zoomed) => _zoom.Text = zoomed ? "🔍 Out" : "🔍 Zoom";
+
+    /// <summary>Animated mic/speaker level bars (called on the UI timer).</summary>
+    public void SetLevels(float mic, float speaker)
+    {
+        static string Bar(float level)
+        {
+            int filled = (int)Math.Clamp(level * 5, 0, 5);
+            return new string('█', filled) + new string('░', 5 - filled);
+        }
+        _micBar.Text = "🎙 " + Bar(mic);
+        _speakerBar.Text = "🔊 " + Bar(speaker);
+    }
     public void SetCam(bool on)
     {
-        _cam.Text = on ? "Cam on" : "Cam off";
+        _cam.Text = on ? "📷 Cam on" : "📷 Cam off";
         _cam.BackColor = on ? Color.FromArgb(20, 120, 60) : Color.FromArgb(45, 45, 48);
     }
 }
