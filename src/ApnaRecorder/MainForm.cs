@@ -24,7 +24,8 @@ public sealed class MainForm : Form
     private readonly CheckBox _cursor = new() { Text = "Record mouse pointer", Checked = true, AutoSize = true };
     private readonly CheckBox _highlight = new() { Text = "Highlight clicks (red = left, blue = right)", Checked = true, AutoSize = true };
     private readonly ComboBox _zoomFactor = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 110 };
-    private readonly CheckBox _zoomFollow = new() { Text = "Zoom follows mouse", Checked = true, AutoSize = true };
+    private readonly CheckBox _zoomFollow = new() { Text = "Zoom follows mouse", Checked = false, AutoSize = true };
+    private readonly Button _zoomPreview = new() { Text = "Zoom preview", Width = 120 };
     private readonly Button _zoom = new() { Text = "Zoom in", Width = 110, Height = 42, Enabled = false };
 
     private readonly CheckBox _micOn = new() { Text = "Microphone", Checked = true, AutoSize = true };
@@ -98,6 +99,14 @@ public sealed class MainForm : Form
             b.BackColor = Color.White;
             b.Font = new Font("Segoe UI", 10, FontStyle.Bold);
         }
+        foreach (var b in new Button[] { _refreshWindows, _selectRegion, _browse, _testMic,
+                     _testSpeaker, _testWebcam, _zoomPreview, _openFolder })
+        {
+            b.FlatStyle = FlatStyle.Flat;
+            b.BackColor = Color.White;
+            b.Height = 32;
+            b.FlatAppearance.BorderColor = Color.FromArgb(200, 203, 210);
+        }
         SetupTrayIcon();
 
         BuildLayout();
@@ -119,6 +128,11 @@ public sealed class MainForm : Form
         _testMic.Click += async (_, _) => await TestMicrophoneAsync();
         _testSpeaker.Click += (_, _) => TestSpeaker();
         _testWebcam.Click += async (_, _) => await TestWebcamAsync();
+        _zoomPreview.Click += (_, _) =>
+        {
+            double factor = _zoomFactor.SelectedIndex switch { 0 => 1.5, 2 => 3.0, _ => 2.0 };
+            new ZoomPreviewForm(factor).Show(this);
+        };
         FormClosing += OnFormClosing;
 
         Shown += async (_, _) => await DetectEncoderAsync();
@@ -166,9 +180,9 @@ public sealed class MainForm : Form
         _resolution.SelectedIndex = 0;
         Row(_quality, _fps, _resolution);
         _zoomFactor.Items.AddRange(new object[] { "Zoom 1.5x", "Zoom 2x", "Zoom 3x" });
-        _zoomFactor.SelectedIndex = 1;
+        _zoomFactor.SelectedIndex = 0; // gentle 1.5x default
         Row(_cursor, _highlight);
-        Row(_zoomFactor, _zoomFollow);
+        Row(_zoomFactor, _zoomFollow, _zoomPreview);
 
         Heading("Audio");
         Row(_micOn, _micDevice, _micVolume);
@@ -265,9 +279,9 @@ public sealed class MainForm : Form
 
     private void UpdateSourceControls()
     {
-        _monitor.Enabled = _sourceKind.SelectedIndex == 0;
-        _window.Enabled = _refreshWindows.Enabled = _sourceKind.SelectedIndex == 3;
-        _selectRegion.Enabled = _sourceKind.SelectedIndex == 2;
+        _monitor.Visible = _sourceKind.SelectedIndex == 0;
+        _window.Visible = _refreshWindows.Visible = _sourceKind.SelectedIndex == 3;
+        _selectRegion.Visible = _regionLabel.Visible = _sourceKind.SelectedIndex == 2;
     }
 
     private void PickRegion()
@@ -375,7 +389,8 @@ public sealed class MainForm : Form
         {
             case 0:
                 settings.Kind = CaptureKind.Monitor;
-                settings.Area = _screens[Math.Max(0, _monitor.SelectedIndex)].Bounds;
+                settings.MonitorIndex = Math.Max(0, _monitor.SelectedIndex);
+                settings.Area = _screens[settings.MonitorIndex].Bounds;
                 break;
             case 1:
                 settings.Kind = CaptureKind.AllMonitors;
@@ -383,6 +398,8 @@ public sealed class MainForm : Form
                 break;
             case 2:
                 settings.Kind = CaptureKind.Region;
+                settings.MonitorIndex = Math.Max(0,
+                    Array.FindIndex(_screens.ToArray(), s => s.Bounds.Contains(_region?.Location ?? Point.Empty)));
                 settings.Area = _region ?? throw new InvalidOperationException(
                     "Please click \"Select area...\" and drag over the part of the screen to record.");
                 break;
@@ -617,7 +634,7 @@ public sealed class MainForm : Form
         public int ResolutionIndex { get; set; }
         public bool Cursor { get; set; } = true;
         public bool Highlight { get; set; } = true;
-        public int ZoomIndex { get; set; } = 1;
+        public int ZoomIndex { get; set; }
         public bool Mic { get; set; } = true;
         public bool SystemAudio { get; set; } = true;
         public bool Webcam { get; set; }
