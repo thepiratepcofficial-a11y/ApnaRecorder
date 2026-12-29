@@ -15,46 +15,46 @@ public sealed class MainForm : Form
     private readonly ComboBox _monitor = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 340 };
     private readonly ComboBox _window = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 340 };
     private readonly Button _refreshWindows = new() { Text = "Refresh", Width = 80 };
-    private readonly Button _selectRegion = new() { Text = "Select area...", Width = 130 };
+    private readonly Button _selectRegion = new() { Text = "⬚ Select area...", Width = 130 };
     private readonly Label _regionLabel = new() { Text = "No area selected", AutoSize = true };
 
     private readonly ComboBox _quality = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 220 };
     private readonly ComboBox _fps = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 100 };
     private readonly ComboBox _resolution = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 220 };
-    private readonly CheckBox _cursor = new() { Text = "Record mouse pointer", Checked = true, AutoSize = true };
-    private readonly CheckBox _highlight = new() { Text = "Highlight clicks (red = left, blue = right)", Checked = true, AutoSize = true };
+    private readonly CheckBox _cursor = new() { Text = "🖱 Record mouse pointer", Checked = true, AutoSize = true };
+    private readonly CheckBox _highlight = new() { Text = "⭕ Highlight clicks (red = left, blue = right)", Checked = true, AutoSize = true };
     private readonly ComboBox _zoomFactor = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 110 };
-    private readonly CheckBox _zoomFollow = new() { Text = "Zoom follows mouse", Checked = false, AutoSize = true };
-    private readonly Button _zoomPreview = new() { Text = "Zoom preview", Width = 120 };
-    private readonly Button _zoom = new() { Text = "Zoom in", Width = 110, Height = 42, Enabled = false };
+    private readonly CheckBox _zoomFollow = new() { Text = "🔍 Zoom follows mouse", Checked = false, AutoSize = true };
+    private readonly Button _zoomPreview = new() { Text = "👁 Zoom preview", Width = 120 };
+    private readonly Button _zoom = new() { Text = "🔍 Zoom in", Width = 110, Height = 42, Enabled = false };
 
-    private readonly CheckBox _micOn = new() { Text = "Microphone", Checked = true, AutoSize = true };
+    private readonly CheckBox _micOn = new() { Text = "🎙 Microphone", Checked = true, AutoSize = true };
     private readonly ComboBox _micDevice = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 300 };
     private readonly TrackBar _micVolume = new() { Minimum = 0, Maximum = 150, Value = 100, Width = 140, Height = 32, TickFrequency = 50 };
 
-    private readonly CheckBox _systemOn = new() { Text = "System audio (speakers)", Checked = true, AutoSize = true };
+    private readonly CheckBox _systemOn = new() { Text = "🔊 System audio (speakers)", Checked = true, AutoSize = true };
     private readonly ComboBox _systemDevice = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 300 };
     private readonly TrackBar _systemVolume = new() { Minimum = 0, Maximum = 150, Value = 100, Width = 140, Height = 32, TickFrequency = 50 };
 
-    private readonly CheckBox _webcamOn = new() { Text = "Webcam picture-in-picture", AutoSize = true };
+    private readonly CheckBox _webcamOn = new() { Text = "📷 Webcam picture-in-picture", AutoSize = true };
     private readonly ComboBox _webcamDevice = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 300 };
-    private readonly Button _testMic = new() { Text = "Test mic", Width = 90 };
-    private readonly Button _testSpeaker = new() { Text = "Test speaker", Width = 110 };
-    private readonly Button _testWebcam = new() { Text = "Test webcam", Width = 110 };
-    private readonly CheckBox _minimizeOnStart = new() { Text = "Minimize window when recording starts", Checked = true, AutoSize = true };
+    private readonly Button _testMic = new() { Text = "🎙 Test mic", Width = 90 };
+    private readonly Button _testSpeaker = new() { Text = "🔊 Test speaker", Width = 110 };
+    private readonly Button _testWebcam = new() { Text = "📷 Test webcam", Width = 110 };
+    private readonly CheckBox _minimizeOnStart = new() { Text = "🗕 Minimize window when recording starts", Checked = true, AutoSize = true };
 
     private readonly TextBox _outputFolder = new() { Width = 440 };
-    private readonly Button _browse = new() { Text = "Browse...", Width = 90 };
+    private readonly Button _browse = new() { Text = "📁 Browse...", Width = 90 };
 
-    private readonly Button _start = new() { Text = "● Start recording", Width = 170, Height = 42 };
-    private readonly Button _pause = new() { Text = "Pause", Width = 110, Height = 42, Enabled = false };
-    private readonly Button _stop = new() { Text = "■ Stop", Width = 110, Height = 42, Enabled = false };
+    private readonly Button _start = new() { Text = "⏺ Start recording", Width = 170, Height = 42 };
+    private readonly Button _pause = new() { Text = "⏸ Pause", Width = 110, Height = 42, Enabled = false };
+    private readonly Button _stop = new() { Text = "⏹ Stop", Width = 110, Height = 42, Enabled = false };
     private readonly Label _timer = new() { Text = "00:00:00", Font = new Font("Consolas", 20, FontStyle.Bold), AutoSize = true };
     private readonly Label _status = new() { Text = "Ready.", AutoSize = true, MaximumSize = new Size(700, 0) };
     private readonly Label _encoderLabel = new() { Text = "Encoder: detecting...", AutoSize = true };
 
     private readonly ListBox _history = new() { Width = 700, Height = 110 };
-    private readonly Button _openFolder = new() { Text = "Open recordings folder", Width = 190 };
+    private readonly Button _openFolder = new() { Text = "📂 Open recordings folder", Width = 190 };
 
     // --------------------------------------------------------------- state
     private readonly List<Screen> _screens = new();
@@ -71,7 +71,7 @@ public sealed class MainForm : Form
     private List<string> _webcams = new();
     private DateTime _lastZoomRecenterUtc = DateTime.MinValue;
     private bool _zoomBusy;
-    private readonly System.Windows.Forms.Timer _uiTimer = new() { Interval = 500 };
+    private readonly System.Windows.Forms.Timer _uiTimer = new() { Interval = 200 }; // smooth level animation
 
     private static string SettingsPath => Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "ApnaRecorder", "settings.json");
@@ -79,7 +79,7 @@ public sealed class MainForm : Form
     public MainForm()
     {
         Text = "ApnaRecorder - free HD screen recorder";
-        ClientSize = new Size(760, 940);
+        ClientSize = new Size(760, 1000);
         MinimumSize = new Size(720, 760);
         StartPosition = FormStartPosition.CenterScreen;
         BackColor = Color.FromArgb(245, 246, 248);
@@ -142,10 +142,37 @@ public sealed class MainForm : Form
 
     private void BuildLayout()
     {
-        int y = 14;
+        // Professional dark header bar with logo dot + title.
+        var header = new Panel
+        {
+            Dock = DockStyle.Top, Height = 54,
+            BackColor = Color.FromArgb(24, 24, 28)
+        };
+        var headerTitle = new Label
+        {
+            Text = "●  ApnaRecorder",
+            Font = new Font("Segoe UI", 16, FontStyle.Bold),
+            ForeColor = Color.White, AutoSize = true, Location = new Point(14, 6)
+        };
+        var headerSub = new Label
+        {
+            Text = "Free HD screen recorder  ·  no ads  ·  no tracking  ·  no licence key",
+            Font = new Font("Segoe UI", 9),
+            ForeColor = Color.FromArgb(180, 184, 195), AutoSize = true, Location = new Point(18, 34)
+        };
+        header.Controls.AddRange(new Control[] { headerTitle, headerSub });
+        Controls.Add(header);
+
+        int y = 68;
         Label Heading(string text)
         {
-            var label = new Label { Text = text, Font = new Font(Font, FontStyle.Bold), AutoSize = true, Location = new Point(16, y) };
+            var label = new Label
+            {
+                Text = text,
+                Font = new Font("Segoe UI", 11, FontStyle.Bold),
+                ForeColor = Color.FromArgb(24, 24, 28),
+                AutoSize = true, Location = new Point(16, y)
+            };
             Controls.Add(label);
             y += 24;
             return label;
@@ -162,16 +189,16 @@ public sealed class MainForm : Form
             y += 42;
         }
 
-        Heading("What to record");
+        Heading("🖥  What to record");
         _sourceKind.Items.AddRange(new object[] { "One monitor", "All monitors", "Custom area", "One window" });
         _sourceKind.SelectedIndex = 0;
-        Row(_sourceKind, _monitor);
-        Row(_window, _refreshWindows, _selectRegion);
+        Row(_sourceKind, _monitor, _selectRegion);
+        Row(_window, _refreshWindows);
         _regionLabel.Location = new Point(16, y);
         Controls.Add(_regionLabel);
         y += 26;
 
-        Heading("Quality");
+        Heading("🎚  Quality");
         _quality.Items.AddRange(new object[] { "High (sharp, bigger file)", "Balanced (recommended)", "Small file" });
         _quality.SelectedIndex = 1;
         _fps.Items.AddRange(new object[] { "15", "24", "30", "60" });
@@ -184,18 +211,18 @@ public sealed class MainForm : Form
         Row(_cursor, _highlight);
         Row(_zoomFactor, _zoomFollow, _zoomPreview);
 
-        Heading("Audio");
+        Heading("🎙  Audio");
         Row(_micOn, _micDevice, _micVolume);
         Row(_systemOn, _systemDevice, _systemVolume);
         Row(_testMic, _testSpeaker);
 
-        Heading("Webcam");
+        Heading("📷  Webcam");
         _webcamDevice.Items.Add("(Detecting webcam...)");
         _webcamDevice.SelectedIndex = 0;
         Row(_webcamOn, _webcamDevice, _testWebcam);
         Row(_minimizeOnStart);
 
-        Heading("Save to");
+        Heading("💾  Save to");
         Row(_outputFolder, _browse);
 
         y += 6;
@@ -215,7 +242,7 @@ public sealed class MainForm : Form
         Controls.Add(_status);
         y += 34;
 
-        Heading("Recent recordings (double-click to play)");
+        Heading("🎬  Recent recordings (double-click to play)");
         _history.Location = new Point(16, y);
         Controls.Add(_history);
         y += 118;
@@ -439,11 +466,14 @@ public sealed class MainForm : Form
 
             _start.Enabled = false;
             _pause.Enabled = true;
-            _pause.Text = "Pause";
+            _pause.Text = "⏸ Pause";
             _zoom.Enabled = true;
-            _zoom.Text = "Zoom in";
+            _zoom.Text = "🔍 Zoom in";
             _stop.Enabled = true;
-            _status.Text = "Recording...  (Ctrl+Shift+P pause, Ctrl+Shift+Z zoom, Ctrl+Shift+S stop)";
+            int kbps = Ffmpeg.BitrateKbps(settings.SourceSize.Width, settings.SourceSize.Height,
+                settings.Fps, settings.Quality);
+            _status.Text = $"Recording at {settings.Quality} quality (~{kbps / 1000.0:0.0} Mbps). " +
+                           "Ctrl+Shift+P pause, Ctrl+Shift+Z zoom, Ctrl+Shift+S stop.";
             _uiTimer.Start();
             ShowOverlayBar(settings.WebcamEnabled);
             if (_tray != null)
@@ -469,14 +499,14 @@ public sealed class MainForm : Form
             if (_engine.IsPaused)
             {
                 _engine.Resume();
-                _pause.Text = "Pause";
+                _pause.Text = "⏸ Pause";
                 _status.Text = "Recording...";
             }
             else
             {
                 _pause.Enabled = false;
                 await _engine.PauseAsync();
-                _pause.Text = "Resume";
+                _pause.Text = "▶ Resume";
                 _pause.Enabled = true;
                 _status.Text = "Paused. The paused time will not be in the video.";
             }
@@ -521,9 +551,9 @@ public sealed class MainForm : Form
             _start.Enabled = _ffmpegPath != null;
             _stop.Enabled = false;
             _pause.Enabled = false;
-            _pause.Text = "Pause";
+            _pause.Text = "⏸ Pause";
             _zoom.Enabled = false;
-            _zoom.Text = "Zoom in";
+            _zoom.Text = "🔍 Zoom in";
         }
     }
 
@@ -535,7 +565,7 @@ public sealed class MainForm : Form
         {
             _zoom.Enabled = false;
             await _engine.ToggleZoomAsync(Cursor.Position);
-            _zoom.Text = _engine.IsZoomed ? "Zoom out" : "Zoom in";
+            _zoom.Text = _engine.IsZoomed ? "🔍 Zoom out" : "🔍 Zoom in";
             _bar?.SetZoom(_engine.IsZoomed);
             _status.Text = _engine.IsZoomed
                 ? "Zoomed in on the mouse area. Ctrl+Shift+Z = zoom out."
@@ -573,6 +603,7 @@ public sealed class MainForm : Form
         _timer.Text = $"{(int)t.TotalHours:00}:{t.Minutes:00}:{t.Seconds:00}";
         _timer.ForeColor = _engine.IsPaused ? Color.Gray : Color.Red;
         _bar?.SetTimer(t, _engine.IsPaused);
+        _bar?.SetLevels(_engine.MicLevel, _engine.SystemLevel);
         if (_tray != null && _engine.IsRecording)
             _tray.Text = $"ApnaRecorder - {( _engine.IsPaused ? "paused" : "recording")} {_timer.Text}";
 
@@ -737,6 +768,7 @@ public sealed class MainForm : Form
         _bar.ZoomClicked += async () => await ToggleZoomAsync();
         _bar.StopClicked += async () => await StopRecordingAsync();
         _bar.CamClicked += async () => await ToggleWebcamAsync();
+        _bar.DrawClicked += () => new DrawOverlay().Show();
         _bar.Show();
     }
 
