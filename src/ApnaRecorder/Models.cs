@@ -1,0 +1,74 @@
+using System.Drawing;
+
+namespace ApnaRecorder;
+
+public enum CaptureKind
+{
+    Monitor,
+    AllMonitors,
+    Region,
+    Window
+}
+
+public enum QualityPreset
+{
+    High,      // sharpest picture, bigger file
+    Balanced,  // recommended default
+    SmallFile  // smallest file, softer picture
+}
+
+/// <summary>Everything the user picked in the main window for one recording.</summary>
+public sealed class RecordingSettings
+{
+    public CaptureKind Kind { get; set; } = CaptureKind.Monitor;
+
+    /// <summary>Screen area for Monitor / AllMonitors / Region, in physical pixels.</summary>
+    public Rectangle Area { get; set; }
+
+    /// <summary>Window handle for CaptureKind.Window.</summary>
+    public IntPtr WindowHandle { get; set; }
+
+    /// <summary>Known source size (window size when Kind == Window, else Area size).</summary>
+    public Size SourceSize { get; set; }
+
+    public int Fps { get; set; } = 30;
+
+    /// <summary>0 = native resolution, otherwise scale down to at most this height (1080 / 720 / 480).</summary>
+    public int MaxHeight { get; set; }
+
+    public QualityPreset Quality { get; set; } = QualityPreset.Balanced;
+
+    public bool RecordCursor { get; set; } = true;
+
+    /// <summary>Draw a ring where clicks happen (red = left, blue + label = right).</summary>
+    public bool HighlightClicks { get; set; } = true;
+
+    /// <summary>Zoom-in factor for Ctrl+Shift+Z during recording (1.5 / 2 / 3).</summary>
+    public double ZoomFactor { get; set; } = 2.0;
+
+    /// <summary>While zoomed in, re-center the zoom area when the mouse leaves it.</summary>
+    public bool ZoomFollowMouse { get; set; } = true;
+
+    public RecordingSettings Clone() => (RecordingSettings)MemberwiseClone();
+
+    public bool RecordMicrophone { get; set; } = true;
+    public string? MicrophoneDeviceId { get; set; }
+    public double MicrophoneVolume { get; set; } = 1.0; // 0.0 - 1.5
+
+    public bool RecordSystemAudio { get; set; } = true;
+    public string? SystemDeviceId { get; set; }
+    public double SystemVolume { get; set; } = 1.0; // 0.0 - 1.5
+
+    public string OutputFolder { get; set; } =
+        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyVideos), "ApnaRecorder");
+
+    /// <summary>Encoder chosen by the hardware probe, e.g. h264_qsv. Null = probe on start.</summary>
+    public string? Encoder { get; set; }
+}
+
+public sealed record AudioDeviceInfo(string Id, string Name);
+
+public sealed record WindowInfo(IntPtr Handle, string Title)
+{
+    public override string ToString() => Title;
+}

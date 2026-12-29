@@ -1,0 +1,22 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <UseWindowsForms>true</UseWindowsForms>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AssemblyName>ApnaRecorder</AssemblyName>
+    <RootNamespace>ApnaRecorder</RootNamespace>
+    <Version>0.2.0</Version>
+    <Description>Free and open-source HD screen recorder for Windows. No ads, no tracking, no licence key.</Description>
+    <!-- Lets the project also compile-check on Linux CI; the app itself runs on Windows only. -->
+    <EnableWindowsTargeting>true</EnableWindowsTargeting>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- NAudio: MIT licence. WASAPI microphone + system-audio (loopback) capture. -->
+    <PackageReference Include="NAudio" Version="2.2.1" />
+  </ItemGroup>
+
+</Project>

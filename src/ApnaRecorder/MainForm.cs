@@ -1,0 +1,603 @@
+using System.Diagnostics;
+using System.Drawing;
+using System.Runtime.InteropServices;
+using System.Text.Json;
+
+namespace ApnaRecorder;
+
+public sealed class MainForm : Form
+{
+    // ------------------------------------------------------------ controls
+    private readonly ComboBox _sourceKind = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 220 };
+    private readonly ComboBox _monitor = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 340 };
+    private readonly ComboBox _window = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 340 };
+    private readonly Button _refreshWindows = new() { Text = "Refresh", Width = 80 };
+    private readonly Button _selectRegion = new() { Text = "Select area...", Width = 130 };
+    private readonly Label _regionLabel = new() { Text = "No area selected", AutoSize = true };
+
+    private readonly ComboBox _quality = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 220 };
+    private readonly ComboBox _fps = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 100 };
+    private readonly ComboBox _resolution = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 220 };
+    private readonly CheckBox _cursor = new() { Text = "Record mouse pointer", Checked = true, AutoSize = true };
+    private readonly CheckBox _highlight = new() { Text = "Highlight clicks (red = left, blue = right)", Checked = true, AutoSize = true };
+    private readonly ComboBox _zoomFactor = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 110 };
+    private readonly CheckBox _zoomFollow = new() { Text = "Zoom follows mouse", Checked = true, AutoSize = true };
+    private readonly Button _zoom = new() { Text = "Zoom in", Width = 110, Height = 42, Enabled = false };
+
+    private readonly CheckBox _micOn = new() { Text = "Microphone", Checked = true, AutoSize = true };
+    private readonly ComboBox _micDevice = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 300 };
+    private readonly TrackBar _micVolume = new() { Minimum = 0, Maximum = 150, Value = 100, Width = 140, TickFrequency = 50 };
+
+    private readonly CheckBox _systemOn = new() { Text = "System audio (speakers)", Checked = true, AutoSize = true };
+    private readonly ComboBox _systemDevice = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 300 };
+    private readonly TrackBar _systemVolume = new() { Minimum = 0, Maximum = 150, Value = 100, Width = 140, TickFrequency = 50 };
+
+    private readonly TextBox _outputFolder = new() { Width = 440 };
+    private readonly Button _browse = new() { Text = "Browse...", Width = 90 };
+
+    private readonly Button _start = new() { Text = "● Start recording", Width = 170, Height = 42 };
+    private readonly Button _pause = new() { Text = "Pause", Width = 110, Height = 42, Enabled = false };
+    private readonly Button _stop = new() { Text = "■ Stop", Width = 110, Height = 42, Enabled = false };
+    private readonly Label _timer = new() { Text = "00:00:00", Font = new Font("Consolas", 20, FontStyle.Bold), AutoSize = true };
+    private readonly Label _status = new() { Text = "Ready.", AutoSize = true, MaximumSize = new Size(700, 0) };
+    private readonly Label _encoderLabel = new() { Text = "Encoder: detecting...", AutoSize = true };
+
+    private readonly ListBox _history = new() { Width = 700, Height = 110 };
+    private readonly Button _openFolder = new() { Text = "Open recordings folder", Width = 190 };
+
+    // --------------------------------------------------------------- state
+    private readonly List<Screen> _screens = new();
+    private List<WindowInfo> _windows = new();
+    private List<AudioDeviceInfo> _mics = new();
+    private List<AudioDeviceInfo> _speakers = new();
+    private Rectangle? _region;
+    private string? _ffmpegPath;
+    private string? _encoder;
+    private RecorderEngine? _engine;
+    private ClickHighlightOverlay? _overlay;
+    private DateTime _lastZoomRecenterUtc = DateTime.MinValue;
+    private bool _zoomBusy;
+    private readonly System.Windows.Forms.Timer _uiTimer = new() { Interval = 500 };
+
+    private static string SettingsPath => Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "ApnaRecorder", "settings.json");
+
+    public MainForm()
+    {
+        Text = "ApnaRecorder - free HD screen recorder";
+        ClientSize = new Size(760, 760);
+        MinimumSize = new Size(720, 680);
+        StartPosition = FormStartPosition.CenterScreen;
+
+        BuildLayout();
+        LoadChoices();
+        LoadSettings();
+        RefreshHistory();
+
+        _uiTimer.Tick += (_, _) => UpdateTimer();
+        _sourceKind.SelectedIndexChanged += (_, _) => UpdateSourceControls();
+        _selectRegion.Click += (_, _) => PickRegion();
+        _refreshWindows.Click += (_, _) => LoadWindows();
+        _browse.Click += (_, _) => BrowseFolder();
+        _start.Click += async (_, _) => await StartRecordingAsync();
+        _pause.Click += async (_, _) => await PauseOrResumeAsync();
+        _zoom.Click += async (_, _) => await ToggleZoomAsync();
+        _stop.Click += async (_, _) => await StopRecordingAsync();
+        _openFolder.Click += (_, _) => OpenFolder();
+        _history.DoubleClick += (_, _) => OpenSelectedRecording();
+        FormClosing += OnFormClosing;
+
+        Shown += async (_, _) => await DetectEncoderAsync();
+    }
+
+    // ---------------------------------------------------------------- layout
+
+    private void BuildLayout()
+    {
+        int y = 14;
+        Label Heading(string text)
+        {
+            var label = new Label { Text = text, Font = new Font(Font, FontStyle.Bold), AutoSize = true, Location = new Point(16, y) };
+            Controls.Add(label);
+            y += 24;
+            return label;
+        }
+        void Row(params Control[] controls)
+        {
+            int x = 16;
+            foreach (var c in controls)
+            {
+                c.Location = new Point(x, y);
+                Controls.Add(c);
+                x += c.Width + 10;
+            }
+            y += 34;
+        }
+
+        Heading("What to record");
+        _sourceKind.Items.AddRange(new object[] { "One monitor", "All monitors", "Custom area", "One window" });
+        _sourceKind.SelectedIndex = 0;
+        Row(_sourceKind, _monitor);
+        Row(_window, _refreshWindows, _selectRegion);
+        _regionLabel.Location = new Point(16, y);
+        Controls.Add(_regionLabel);
+        y += 26;
+
+        Heading("Quality");
+        _quality.Items.AddRange(new object[] { "High (sharp, bigger file)", "Balanced (recommended)", "Small file" });
+        _quality.SelectedIndex = 1;
+        _fps.Items.AddRange(new object[] { "15", "24", "30", "60" });
+        _fps.SelectedIndex = 2;
+        _resolution.Items.AddRange(new object[] { "Native resolution", "Up to Full HD 1080p", "Up to HD 720p", "Up to 480p" });
+        _resolution.SelectedIndex = 0;
+        Row(_quality, _fps, _resolution);
+        _zoomFactor.Items.AddRange(new object[] { "Zoom 1.5x", "Zoom 2x", "Zoom 3x" });
+        _zoomFactor.SelectedIndex = 1;
+        Row(_cursor, _highlight);
+        Row(_zoomFactor, _zoomFollow);
+
+        Heading("Audio");
+        Row(_micOn, _micDevice, _micVolume);
+        Row(_systemOn, _systemDevice, _systemVolume);
+
+        Heading("Save to");
+        Row(_outputFolder, _browse);
+
+        y += 6;
+        _timer.Location = new Point(16, y);
+        Controls.Add(_timer);
+        _start.Location = new Point(210, y);
+        _pause.Location = new Point(390, y);
+        _zoom.Location = new Point(510, y);
+        _stop.Location = new Point(630, y);
+        Controls.AddRange(new Control[] { _start, _pause, _zoom, _stop });
+        y += 52;
+
+        _encoderLabel.Location = new Point(16, y);
+        Controls.Add(_encoderLabel);
+        y += 22;
+        _status.Location = new Point(16, y);
+        Controls.Add(_status);
+        y += 34;
+
+        Heading("Recent recordings (double-click to play)");
+        _history.Location = new Point(16, y);
+        Controls.Add(_history);
+        y += 118;
+        _openFolder.Location = new Point(16, y);
+        Controls.Add(_openFolder);
+
+        var hotkeys = new Label
+        {
+            Text = "Hotkeys: Ctrl+Shift+R Start · P Pause · S Stop · Z Zoom in/out",
+            AutoSize = true,
+            Location = new Point(220, y + 4)
+        };
+        Controls.Add(hotkeys);
+    }
+
+    private void LoadChoices()
+    {
+        _screens.AddRange(Screen.AllScreens);
+        for (int i = 0; i < _screens.Count; i++)
+        {
+            var b = _screens[i].Bounds;
+            _monitor.Items.Add($"Monitor {i + 1}: {b.Width} x {b.Height}" +
+                               (_screens[i].Primary ? " (main)" : "") + $"  at {b.X},{b.Y}");
+        }
+        if (_monitor.Items.Count > 0) _monitor.SelectedIndex = 0;
+
+        LoadWindows();
+
+        _mics = AudioDevices.Microphones();
+        _micDevice.Items.Add("(Default microphone)");
+        foreach (var m in _mics) _micDevice.Items.Add(m.Name);
+        _micDevice.SelectedIndex = 0;
+        if (_mics.Count == 0) { _micOn.Checked = false; _micOn.Enabled = false; }
+
+        _speakers = AudioDevices.Speakers();
+        _systemDevice.Items.Add("(Default speakers)");
+        foreach (var s in _speakers) _systemDevice.Items.Add(s.Name);
+        _systemDevice.SelectedIndex = 0;
+        if (_speakers.Count == 0) { _systemOn.Checked = false; _systemOn.Enabled = false; }
+
+        _outputFolder.Text = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.MyVideos), "ApnaRecorder");
+        UpdateSourceControls();
+    }
+
+    private void LoadWindows()
+    {
+        _windows = WindowEnumerator.ListVisibleWindows();
+        _window.Items.Clear();
+        foreach (var w in _windows) _window.Items.Add(w.Title);
+        if (_window.Items.Count > 0) _window.SelectedIndex = 0;
+    }
+
+    private void UpdateSourceControls()
+    {
+        _monitor.Enabled = _sourceKind.SelectedIndex == 0;
+        _window.Enabled = _refreshWindows.Enabled = _sourceKind.SelectedIndex == 3;
+        _selectRegion.Enabled = _sourceKind.SelectedIndex == 2;
+    }
+
+    private void PickRegion()
+    {
+        Hide();
+        try
+        {
+            using var form = new RegionSelectForm();
+            if (form.ShowDialog() == DialogResult.OK && form.SelectedArea is { } area)
+            {
+                _region = area;
+                _regionLabel.Text = $"Area: {area.Width} x {area.Height} at {area.X},{area.Y}";
+            }
+        }
+        finally { Show(); Activate(); }
+    }
+
+    private void BrowseFolder()
+    {
+        using var dialog = new FolderBrowserDialog { SelectedPath = _outputFolder.Text };
+        if (dialog.ShowDialog(this) == DialogResult.OK)
+            _outputFolder.Text = dialog.SelectedPath;
+    }
+
+    // ------------------------------------------------------------- recording
+
+    private async Task DetectEncoderAsync()
+    {
+        _ffmpegPath = Ffmpeg.Locate();
+        if (_ffmpegPath == null)
+        {
+            _encoderLabel.Text = "Encoder: FFmpeg not found!";
+            _status.Text = "FFmpeg is missing. Run scripts\\fetch-ffmpeg.ps1 once, " +
+                           "or put the ffmpeg folder next to ApnaRecorder.exe.";
+            _start.Enabled = false;
+            return;
+        }
+        _encoder = await Ffmpeg.ProbeEncoderAsync(_ffmpegPath);
+        _encoderLabel.Text = _encoder == null
+            ? "Encoder: none worked on this PC"
+            : $"Encoder: {Ffmpeg.FriendlyEncoderName(_encoder)} (auto-detected)";
+    }
+
+    private RecordingSettings BuildSettings()
+    {
+        var settings = new RecordingSettings
+        {
+            Fps = int.Parse((string)_fps.SelectedItem!),
+            Quality = _quality.SelectedIndex switch
+            {
+                0 => QualityPreset.High,
+                2 => QualityPreset.SmallFile,
+                _ => QualityPreset.Balanced
+            },
+            MaxHeight = _resolution.SelectedIndex switch { 1 => 1080, 2 => 720, 3 => 480, _ => 0 },
+            RecordCursor = _cursor.Checked,
+            HighlightClicks = _highlight.Checked,
+            ZoomFactor = _zoomFactor.SelectedIndex switch { 0 => 1.5, 2 => 3.0, _ => 2.0 },
+            ZoomFollowMouse = _zoomFollow.Checked,
+            RecordMicrophone = _micOn.Checked,
+            MicrophoneDeviceId = _micDevice.SelectedIndex > 0 ? _mics[_micDevice.SelectedIndex - 1].Id : null,
+            MicrophoneVolume = _micVolume.Value / 100.0,
+            RecordSystemAudio = _systemOn.Checked,
+            SystemDeviceId = _systemDevice.SelectedIndex > 0 ? _speakers[_systemDevice.SelectedIndex - 1].Id : null,
+            SystemVolume = _systemVolume.Value / 100.0,
+            OutputFolder = _outputFolder.Text.Trim(),
+            Encoder = _encoder
+        };
+
+        switch (_sourceKind.SelectedIndex)
+        {
+            case 0:
+                settings.Kind = CaptureKind.Monitor;
+                settings.Area = _screens[Math.Max(0, _monitor.SelectedIndex)].Bounds;
+                break;
+            case 1:
+                settings.Kind = CaptureKind.AllMonitors;
+                settings.Area = SystemInformation.VirtualScreen;
+                break;
+            case 2:
+                settings.Kind = CaptureKind.Region;
+                settings.Area = _region ?? throw new InvalidOperationException(
+                    "Please click \"Select area...\" and drag over the part of the screen to record.");
+                break;
+            default:
+                settings.Kind = CaptureKind.Window;
+                if (_window.SelectedIndex < 0)
+                    throw new InvalidOperationException("Please choose a window to record.");
+                settings.WindowHandle = _windows[_window.SelectedIndex].Handle;
+                settings.SourceSize = WindowEnumerator.WindowSize(settings.WindowHandle);
+                break;
+        }
+        if (settings.Kind != CaptureKind.Window)
+            settings.SourceSize = settings.Area.Size;
+        return settings;
+    }
+
+    private async Task StartRecordingAsync()
+    {
+        if (_engine is { IsRecording: true }) return;
+        try
+        {
+            if (_ffmpegPath == null) await DetectEncoderAsync();
+            if (_ffmpegPath == null) return;
+
+            var settings = BuildSettings();
+            SaveSettings(settings);
+            _status.Text = "Starting...";
+            _engine = new RecorderEngine(_ffmpegPath);
+            await _engine.StartAsync(settings);
+            _encoder = settings.Encoder;
+
+            if (settings.HighlightClicks)
+            {
+                _overlay = new ClickHighlightOverlay();
+                _overlay.Start();
+            }
+
+            _start.Enabled = false;
+            _pause.Enabled = true;
+            _pause.Text = "Pause";
+            _zoom.Enabled = true;
+            _zoom.Text = "Zoom in";
+            _stop.Enabled = true;
+            _status.Text = "Recording...  (Ctrl+Shift+P pause, Ctrl+Shift+Z zoom, Ctrl+Shift+S stop)";
+            _uiTimer.Start();
+        }
+        catch (Exception ex)
+        {
+            _status.Text = "Could not start.";
+            MessageBox.Show(this, ex.Message, "ApnaRecorder", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        }
+    }
+
+    private async Task PauseOrResumeAsync()
+    {
+        if (_engine is not { IsRecording: true }) return;
+        try
+        {
+            if (_engine.IsPaused)
+            {
+                _engine.Resume();
+                _pause.Text = "Pause";
+                _status.Text = "Recording...";
+            }
+            else
+            {
+                _pause.Enabled = false;
+                await _engine.PauseAsync();
+                _pause.Text = "Resume";
+                _pause.Enabled = true;
+                _status.Text = "Paused. The paused time will not be in the video.";
+            }
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show(this, ex.Message, "ApnaRecorder", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        }
+    }
+
+    private async Task StopRecordingAsync()
+    {
+        if (_engine is not { IsRecording: true }) return;
+        try
+        {
+            _stop.Enabled = false;
+            _pause.Enabled = false;
+            _status.Text = "Finishing video (mixing audio)...";
+            var finalPath = await _engine.StopAsync();
+            _uiTimer.Stop();
+            _timer.Text = "00:00:00";
+            _status.Text = "Saved: " + finalPath;
+            RefreshHistory();
+        }
+        catch (Exception ex)
+        {
+            _status.Text = "Stop failed - see message.";
+            MessageBox.Show(this, ex.Message, "ApnaRecorder", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        }
+        finally
+        {
+            _overlay?.Dispose();
+            _overlay = null;
+            _engine?.Dispose();
+            _engine = null;
+            _start.Enabled = _ffmpegPath != null;
+            _stop.Enabled = false;
+            _pause.Enabled = false;
+            _pause.Text = "Pause";
+            _zoom.Enabled = false;
+            _zoom.Text = "Zoom in";
+        }
+    }
+
+    private async Task ToggleZoomAsync()
+    {
+        if (_engine is not { IsRecording: true } || _engine.IsPaused || _zoomBusy) return;
+        _zoomBusy = true;
+        try
+        {
+            _zoom.Enabled = false;
+            await _engine.ToggleZoomAsync(Cursor.Position);
+            _zoom.Text = _engine.IsZoomed ? "Zoom out" : "Zoom in";
+            _status.Text = _engine.IsZoomed
+                ? "Zoomed in on the mouse area. Ctrl+Shift+Z = zoom out."
+                : "Zoomed out to the full area.";
+            _lastZoomRecenterUtc = DateTime.UtcNow;
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show(this, ex.Message, "ApnaRecorder", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        }
+        finally
+        {
+            _zoomBusy = false;
+            _zoom.Enabled = _engine is { IsRecording: true };
+        }
+    }
+
+    private void UpdateTimer()
+    {
+        if (_engine == null) return;
+        var t = _engine.Elapsed;
+        _timer.Text = $"{(int)t.TotalHours:00}:{t.Minutes:00}:{t.Seconds:00}";
+        _timer.ForeColor = _engine.IsPaused ? Color.Gray : Color.Red;
+
+        // Zoom follow: mouse left the zoomed area -> re-center (with a
+        // cooldown so fast mouse moves do not cause constant switching).
+        if (_engine.IsZoomed && _zoomFollow.Checked && !_zoomBusy &&
+            DateTime.UtcNow - _lastZoomRecenterUtc > TimeSpan.FromSeconds(2))
+        {
+            _zoomBusy = true;
+            _ = _engine.RecenterZoomIfMouseOutsideAsync(Cursor.Position)
+                .ContinueWith(task =>
+                {
+                    if (task.Result) _lastZoomRecenterUtc = DateTime.UtcNow;
+                    _zoomBusy = false;
+                }, TaskScheduler.FromCurrentSynchronizationContext());
+        }
+    }
+
+    // --------------------------------------------------------------- history
+
+    private void RefreshHistory()
+    {
+        _history.Items.Clear();
+        try
+        {
+            if (!Directory.Exists(_outputFolder.Text)) return;
+            foreach (var file in new DirectoryInfo(_outputFolder.Text)
+                         .GetFiles("*.mp4").OrderByDescending(f => f.LastWriteTime).Take(50))
+            {
+                _history.Items.Add($"{file.Name}   ({file.Length / 1024.0 / 1024.0:0.0} MB, {file.LastWriteTime:g})");
+            }
+        }
+        catch { /* folder may not exist yet */ }
+    }
+
+    private void OpenSelectedRecording()
+    {
+        if (_history.SelectedItem is not string item) return;
+        var name = item.Split("   (")[0];
+        var path = Path.Combine(_outputFolder.Text, name);
+        if (File.Exists(path))
+            Process.Start(new ProcessStartInfo(path) { UseShellExecute = true });
+    }
+
+    private void OpenFolder()
+    {
+        Directory.CreateDirectory(_outputFolder.Text);
+        Process.Start(new ProcessStartInfo(_outputFolder.Text) { UseShellExecute = true });
+    }
+
+    // -------------------------------------------------------------- settings
+
+    private sealed class SavedSettings
+    {
+        public string OutputFolder { get; set; } = "";
+        public int QualityIndex { get; set; } = 1;
+        public int FpsIndex { get; set; } = 2;
+        public int ResolutionIndex { get; set; }
+        public bool Cursor { get; set; } = true;
+        public bool Highlight { get; set; } = true;
+        public int ZoomIndex { get; set; } = 1;
+        public bool Mic { get; set; } = true;
+        public bool SystemAudio { get; set; } = true;
+    }
+
+    private void SaveSettings(RecordingSettings settings)
+    {
+        try
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(SettingsPath)!);
+            var saved = new SavedSettings
+            {
+                OutputFolder = settings.OutputFolder,
+                QualityIndex = _quality.SelectedIndex,
+                FpsIndex = _fps.SelectedIndex,
+                ResolutionIndex = _resolution.SelectedIndex,
+                Cursor = _cursor.Checked,
+                Highlight = _highlight.Checked,
+                ZoomIndex = _zoomFactor.SelectedIndex,
+                Mic = _micOn.Checked,
+                SystemAudio = _systemOn.Checked
+            };
+            File.WriteAllText(SettingsPath, JsonSerializer.Serialize(saved));
+        }
+        catch { /* settings are a convenience, never block recording */ }
+    }
+
+    private void LoadSettings()
+    {
+        try
+        {
+            if (!File.Exists(SettingsPath)) return;
+            var saved = JsonSerializer.Deserialize<SavedSettings>(File.ReadAllText(SettingsPath));
+            if (saved == null) return;
+            if (!string.IsNullOrWhiteSpace(saved.OutputFolder)) _outputFolder.Text = saved.OutputFolder;
+            _quality.SelectedIndex = Math.Clamp(saved.QualityIndex, 0, _quality.Items.Count - 1);
+            _fps.SelectedIndex = Math.Clamp(saved.FpsIndex, 0, _fps.Items.Count - 1);
+            _resolution.SelectedIndex = Math.Clamp(saved.ResolutionIndex, 0, _resolution.Items.Count - 1);
+            _cursor.Checked = saved.Cursor;
+            _highlight.Checked = saved.Highlight;
+            _zoomFactor.SelectedIndex = Math.Clamp(saved.ZoomIndex, 0, _zoomFactor.Items.Count - 1);
+            if (_micOn.Enabled) _micOn.Checked = saved.Mic;
+            if (_systemOn.Enabled) _systemOn.Checked = saved.SystemAudio;
+        }
+        catch { /* corrupted settings file: keep defaults */ }
+    }
+
+    private void OnFormClosing(object? sender, FormClosingEventArgs e)
+    {
+        if (_engine is { IsRecording: true })
+        {
+            e.Cancel = true;
+            MessageBox.Show(this, "A recording is running. Press Stop first, then close.",
+                "ApnaRecorder", MessageBoxButtons.OK, MessageBoxIcon.Information);
+        }
+    }
+
+    // --------------------------------------------------------------- hotkeys
+
+    [DllImport("user32.dll")] private static extern bool RegisterHotKey(IntPtr hWnd, int id, uint modifiers, uint vk);
+    [DllImport("user32.dll")] private static extern bool UnregisterHotKey(IntPtr hWnd, int id);
+
+    private const int HotkeyStart = 1, HotkeyPause = 2, HotkeyStop = 3, HotkeyZoom = 4;
+    private const uint ModControl = 0x0002, ModShift = 0x0004;
+
+    protected override void OnHandleCreated(EventArgs e)
+    {
+        base.OnHandleCreated(e);
+        RegisterHotKey(Handle, HotkeyStart, ModControl | ModShift, (uint)Keys.R);
+        RegisterHotKey(Handle, HotkeyPause, ModControl | ModShift, (uint)Keys.P);
+        RegisterHotKey(Handle, HotkeyStop, ModControl | ModShift, (uint)Keys.S);
+        RegisterHotKey(Handle, HotkeyZoom, ModControl | ModShift, (uint)Keys.Z);
+    }
+
+    protected override void OnHandleDestroyed(EventArgs e)
+    {
+        UnregisterHotKey(Handle, HotkeyStart);
+        UnregisterHotKey(Handle, HotkeyPause);
+        UnregisterHotKey(Handle, HotkeyStop);
+        UnregisterHotKey(Handle, HotkeyZoom);
+        base.OnHandleDestroyed(e);
+    }
+
+    protected override async void WndProc(ref Message m)
+    {
+        const int WM_HOTKEY = 0x0312;
+        if (m.Msg == WM_HOTKEY)
+        {
+            switch (m.WParam.ToInt32())
+            {
+                case HotkeyStart: await StartRecordingAsync(); return;
+                case HotkeyPause: await PauseOrResumeAsync(); return;
+                case HotkeyStop: await StopRecordingAsync(); return;
+                case HotkeyZoom: await ToggleZoomAsync(); return;
+            }
+        }
+        base.WndProc(ref m);
+    }
+}
