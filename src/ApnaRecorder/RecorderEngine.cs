@@ -70,6 +70,17 @@ public sealed class RecorderEngine : IDisposable
         IsWebcamOn = settings.WebcamEnabled && !string.IsNullOrEmpty(settings.WebcamDeviceName);
 
         StartSegment();
+        // Fail fast: if FFmpeg died instantly (bad device/option), say so now
+        // instead of showing a running timer over an empty recording.
+        await Task.Delay(900);
+        if (_videoProcess is { HasExited: true })
+        {
+            string log;
+            lock (_ffmpegLog) log = _ffmpegLog.ToString();
+            _mic?.Dispose(); _system?.Dispose(); _mic = null; _system = null;
+            _current = null;
+            throw new InvalidOperationException("Recording could not start.\n\n" + Tail(log));
+        }
         IsRecording = true;
         IsPaused = false;
     }
@@ -174,6 +185,8 @@ public sealed class RecorderEngine : IDisposable
         if (!IsPaused) await CloseSegmentAsync();
         IsRecording = false;
         IsPaused = false;
+        if (_segments.Count == 0)
+            throw new InvalidOperationException("Nothing was recorded, so there is no video to save.");
 
         var stamp = DateTime.Now.ToString("yyyy-MM-dd_HH-mm-ss");
         var finalPath = Path.Combine(_settings.OutputFolder, $"Recording {stamp}.mp4");
@@ -250,26 +263,35 @@ public sealed class RecorderEngine : IDisposable
 
     private async Task CloseSegmentAsync()
     {
-        var segment = _current!;
+        var segment = _current;
+        if (segment == null) return;
+        _current = null;
         segment.Duration = DateTime.UtcNow - _segmentVideoStartedUtc;
         _elapsedBeforeCurrentSegment += segment.Duration;
 
         // "q" asks FFmpeg to finish the MP4 cleanly (writes the index/moov atom).
-        try
-        {
-            await _videoProcess!.StandardInput.WriteLineAsync("q");
-            await _videoProcess.StandardInput.FlushAsync();
-        }
-        catch { /* process may already have exited */ }
-
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
-        try { await _videoProcess!.WaitForExitAsync(cts.Token); }
-        catch (OperationCanceledException)
-        {
-            try { _videoProcess!.Kill(entireProcessTree: true); } catch { /* ignore */ }
-        }
-        _videoProcess?.Dispose();
+        var process = _videoProcess;
         _videoProcess = null;
+        if (process != null)
+        {
+            try
+            {
+                if (!process.HasExited)
+                {
+                    await process.StandardInput.WriteLineAsync("q");
+                    await process.StandardInput.FlushAsync();
+                }
+            }
+            catch { /* process may already have exited */ }
+
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+            try { await process.WaitForExitAsync(cts.Token); }
+            catch (OperationCanceledException)
+            {
+                try { process.Kill(entireProcessTree: true); } catch { /* ignore */ }
+            }
+            process.Dispose();
+        }
 
         _mic?.Stop(segment.Duration);
         _system?.Stop(segment.Duration);
@@ -278,23 +300,27 @@ public sealed class RecorderEngine : IDisposable
         _mic = null;
         _system = null;
 
-        if (!File.Exists(segment.VideoPath) || new FileInfo(segment.VideoPath).Length == 0)
+        if (File.Exists(segment.VideoPath) && new FileInfo(segment.VideoPath).Length > 0)
         {
+            _segments.Add(segment);
+        }
+        else if (_segments.Count == 0)
+        {
+            // Nothing recorded at all: tell the user why, with FFmpeg's words.
             string log;
             lock (_ffmpegLog) log = _ffmpegLog.ToString();
             throw new InvalidOperationException(
                 "Video capture did not start. If you picked a window, make sure it is still open.\n\n" + Tail(log));
         }
-        _segments.Add(segment);
-        _current = null;
+        // Otherwise: a later segment failed (e.g. zoom/webcam switch) -
+        // keep the good segments so Stop still saves the recording.
     }
 
     private string BuildCaptureArgs(RecordingSettings s, string outputPath)
     {
         var sb = new StringBuilder();
         sb.Append("-hide_banner -loglevel error -y ");
-        // Bigger input queue = fewer dropped frames / smoother mouse.
-        sb.Append("-thread_queue_size 1024 -f gdigrab ");
+        sb.Append("-f gdigrab ");
         sb.Append(CultureInfo.InvariantCulture, $"-framerate {s.Fps} ");
         sb.Append(s.RecordCursor ? "-draw_mouse 1 " : "-draw_mouse 0 ");
 
