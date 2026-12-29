@@ -40,6 +40,8 @@ not built yet.
 | Microphone and speaker auto-detect with one-click tests | v0.3.0 |
 | Smooth GPU capture (Desktop Duplication) with GDI fallback - smooth mouse, low CPU | v0.4.0 |
 | Gentle 1.5x zoom default + live zoom preview magnifier before recording | v0.4.0 |
+| On-screen drawing (pen/line/box/oval, colours, undo/clear) from the side bar | v0.5.0 |
+| Side bar icons + animated mic/speaker level bars | v0.5.0 |
 | Faster capture engine (Windows Graphics Capture / Desktop Duplication) for high fps and games | Roadmap — Stage 3 |
 | H.265 / AV1 options where hardware supports them | Roadmap — Stage 3 |
 | Installer (Inno Setup script included) + free code signing | Roadmap — Stage 4 |
