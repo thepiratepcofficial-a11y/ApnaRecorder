@@ -137,5 +137,29 @@ public static class Ffmpeg
         return (process.ExitCode, output.ToString());
     }
 
+    /// <summary>Lists webcams through DirectShow (ffmpeg -list_devices).</summary>
+    public static async Task<List<string>> ListWebcamsAsync(string ffmpegPath)
+    {
+        var result = new List<string>();
+        try
+        {
+            var (_, output) = await RunAsync(ffmpegPath,
+                "-hide_banner -list_devices true -f dshow -i dummy", TimeSpan.FromSeconds(15));
+            bool inVideo = false;
+            foreach (var raw in output.Split('\n'))
+            {
+                var line = raw.Trim();
+                if (line.Contains("DirectShow video devices")) { inVideo = true; continue; }
+                if (line.Contains("DirectShow audio devices")) break;
+                if (!inVideo) continue;
+                int first = line.IndexOf('"'), last = line.LastIndexOf('"');
+                if (first >= 0 && last > first && !line.Contains("Alternative name"))
+                    result.Add(line.Substring(first + 1, last - first - 1));
+            }
+        }
+        catch { /* no webcam / dshow unavailable: empty list */ }
+        return result;
+    }
+
     public static string Quote(string path) => "\"" + path.Replace("\"", "\\\"") + "\"";
 }
