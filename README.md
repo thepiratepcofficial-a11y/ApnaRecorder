@@ -38,6 +38,8 @@ not built yet.
 | Auto-minimize on start, tray icon, vertical side bar with timer + Pause/Zoom/Cam/Stop (hidden from the recording) | v0.3.0 |
 | Webcam picture-in-picture in the same video, on/off during recording, auto-detect + test | v0.3.0 |
 | Microphone and speaker auto-detect with one-click tests | v0.3.0 |
+| Smooth GPU capture (Desktop Duplication) with GDI fallback - smooth mouse, low CPU | v0.4.0 |
+| Gentle 1.5x zoom default + live zoom preview magnifier before recording | v0.4.0 |
 | Faster capture engine (Windows Graphics Capture / Desktop Duplication) for high fps and games | Roadmap — Stage 3 |
 | H.265 / AV1 options where hardware supports them | Roadmap — Stage 3 |
 | Installer (Inno Setup script included) + free code signing | Roadmap — Stage 4 |
