@@ -124,3 +124,56 @@ public sealed class OverlayBar : Form
         _cam.BackColor = on ? Color.FromArgb(20, 120, 60) : Color.FromArgb(45, 45, 48);
     }
 }
+
+/// <summary>
+/// Zoom preview: a small live magnifier that follows the mouse and shows
+/// exactly what the zoomed recording will look like, so the user can check
+/// the zoom level before recording. Excluded from capture itself.
+/// </summary>
+public sealed class ZoomPreviewForm : Form
+{
+    private readonly PictureBox _picture = new() { Dock = DockStyle.Fill, SizeMode = PictureBoxSizeMode.StretchImage };
+    private readonly System.Windows.Forms.Timer _timer = new() { Interval = 60 };
+    private readonly double _factor;
+
+    [DllImport("user32.dll")] private static extern bool SetWindowDisplayAffinity(IntPtr hWnd, uint affinity);
+
+    public ZoomPreviewForm(double factor)
+    {
+        _factor = Math.Max(1.1, factor);
+        Text = $"Zoom preview {_factor:0.0}x - move mouse, close when done";
+        ClientSize = new Size(520, 320);
+        TopMost = true;
+        StartPosition = FormStartPosition.Manual;
+        var area = Screen.PrimaryScreen!.WorkingArea;
+        Location = new Point(area.Right - Width - 16, area.Top + 16);
+        Controls.Add(_picture);
+        _timer.Tick += (_, _) => RefreshPreview();
+        FormClosed += (_, _) => _timer.Stop();
+        _timer.Start();
+    }
+
+    protected override void OnHandleCreated(EventArgs e)
+    {
+        base.OnHandleCreated(e);
+        SetWindowDisplayAffinity(Handle, 0x11); // not in the recording
+    }
+
+    private void RefreshPreview()
+    {
+        try
+        {
+            var screen = Screen.FromPoint(Cursor.Position).Bounds;
+            int w = (int)(screen.Width / _factor), h = (int)(screen.Height / _factor);
+            int x = Math.Clamp(Cursor.Position.X - w / 2, screen.X, screen.Right - w);
+            int y = Math.Clamp(Cursor.Position.Y - h / 2, screen.Y, screen.Bottom - h);
+            var bmp = new Bitmap(w, h);
+            using (var g = Graphics.FromImage(bmp))
+                g.CopyFromScreen(x, y, 0, 0, new Size(w, h));
+            var old = _picture.Image;
+            _picture.Image = bmp;
+            old?.Dispose();
+        }
+        catch { /* screen locked etc: keep last frame */ }
+    }
+}
