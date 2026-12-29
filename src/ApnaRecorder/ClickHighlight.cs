@@ -114,7 +114,7 @@ public sealed class ClickHighlightOverlay : Form
                 var data = Marshal.PtrToStructure<MouseHookStruct>(lParam);
                 var color = message switch
                 {
-                    WM_RBUTTONDOWN => Color.DodgerBlue,
+                    WM_RBUTTONDOWN => Color.DeepSkyBlue,
                     WM_MBUTTONDOWN => Color.LimeGreen,
                     _ => Color.Red
                 };
@@ -141,16 +141,16 @@ public sealed class ClickHighlightOverlay : Form
             if (age is < 0 or > 1) continue;
 
             double eased = 1 - Math.Pow(1 - age, 2);       // fast start, gentle stop
-            int radius = (int)(7 + 15 * eased);            // small ring: 7 -> 22 px
+            int radius = (int)(5 + 11 * eased);            // small ring: 5 -> 16 px
             int alpha = (int)(230 * (1 - age));            // ...and fades
             var color = Color.FromArgb(alpha, ripple.Color);
 
             e.Graphics.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
-            using var pen = new Pen(color, 3);
+            using var pen = new Pen(color, 3.5f);
             e.Graphics.DrawEllipse(pen,
                 ripple.Center.X - radius, ripple.Center.Y - radius, radius * 2, radius * 2);
             using var brush = new SolidBrush(color);
-            e.Graphics.FillEllipse(brush, ripple.Center.X - 3, ripple.Center.Y - 3, 6, 6);
+            e.Graphics.FillEllipse(brush, ripple.Center.X - 2, ripple.Center.Y - 2, 4, 4);
         }
     }
 
