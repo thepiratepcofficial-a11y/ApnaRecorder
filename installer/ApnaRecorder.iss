@@ -5,7 +5,7 @@
 ; "More info -> Run anyway" on first install.
 
 #define AppName "ApnaRecorder"
-#define AppVersion "0.3.0"
+#define AppVersion "0.3.1"
 #define AppExe "ApnaRecorder.exe"
 
 [Setup]
@@ -19,6 +19,8 @@ OutputBaseFilename=ApnaRecorder-Setup
 Compression=lzma2/ultra64
 SolidCompression=yes
 WizardStyle=modern
+SetupIconFile=..\src\ApnaRecorder\app.ico
+UninstallDisplayIcon={app}\{#AppExe}
 PrivilegesRequired=lowest
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
