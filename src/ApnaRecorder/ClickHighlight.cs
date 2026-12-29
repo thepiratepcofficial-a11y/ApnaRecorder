@@ -5,9 +5,9 @@ namespace ApnaRecorder;
 
 /// <summary>
 /// Shows where clicks happen, so tutorial viewers can follow:
-///   left click  = red expanding ring
-///   right click = blue expanding ring with a "Right click" label
-///   middle click = green ring
+///   left click  = small red ring
+///   right click = small blue ring (colour alone tells viewers it was right)
+///   middle click = small green ring
 /// A transparent, click-through, always-on-top overlay draws the rings;
 /// the screen capture records them as part of the picture. A global
 /// low-level mouse hook only observes button presses - it never blocks,
@@ -15,10 +15,10 @@ namespace ApnaRecorder;
 /// </summary>
 public sealed class ClickHighlightOverlay : Form
 {
-    private sealed record Ripple(Point Center, Color Color, string? Label, DateTime StartedUtc);
+    private sealed record Ripple(Point Center, Color Color, DateTime StartedUtc);
 
     private readonly List<Ripple> _ripples = new();
-    private readonly System.Windows.Forms.Timer _timer = new() { Interval = 30 };
+    private readonly System.Windows.Forms.Timer _timer = new() { Interval = 16 }; // ~60 fps, smooth ring
     private IntPtr _hook = IntPtr.Zero;
     private LowLevelMouseProc? _proc; // keep a reference so GC cannot collect the callback
 
@@ -62,7 +62,7 @@ public sealed class ClickHighlightOverlay : Form
 
         _timer.Tick += (_, _) =>
         {
-            var cutoff = DateTime.UtcNow.AddMilliseconds(-700);
+            var cutoff = DateTime.UtcNow.AddMilliseconds(-550);
             _ripples.RemoveAll(r => r.StartedUtc < cutoff);
             Invalidate();
             if (_ripples.Count == 0) _timer.Stop();
@@ -112,17 +112,17 @@ public sealed class ClickHighlightOverlay : Form
             if (message is WM_LBUTTONDOWN or WM_RBUTTONDOWN or WM_MBUTTONDOWN)
             {
                 var data = Marshal.PtrToStructure<MouseHookStruct>(lParam);
-                var (color, label) = message switch
+                var color = message switch
                 {
-                    WM_RBUTTONDOWN => (Color.DodgerBlue, "Right click"),
-                    WM_MBUTTONDOWN => (Color.LimeGreen, "Middle click"),
-                    _ => (Color.Red, null)
+                    WM_RBUTTONDOWN => Color.DodgerBlue,
+                    WM_MBUTTONDOWN => Color.LimeGreen,
+                    _ => Color.Red
                 };
                 // Desktop coordinates -> overlay form coordinates.
                 var center = new Point(data.Pt.X - Bounds.X, data.Pt.Y - Bounds.Y);
                 BeginInvoke(() =>
                 {
-                    _ripples.Add(new Ripple(center, color, label, DateTime.UtcNow));
+                    _ripples.Add(new Ripple(center, color, DateTime.UtcNow));
                     _timer.Start();
                     Invalidate();
                 });
@@ -137,30 +137,20 @@ public sealed class ClickHighlightOverlay : Form
         var now = DateTime.UtcNow;
         foreach (var ripple in _ripples)
         {
-            double age = (now - ripple.StartedUtc).TotalMilliseconds / 700.0; // 0..1
+            double age = (now - ripple.StartedUtc).TotalMilliseconds / 550.0; // 0..1
             if (age is < 0 or > 1) continue;
 
-            int radius = (int)(14 + 34 * age);          // ring expands
-            int alpha = (int)(255 * (1 - age));          // ...and fades
+            double eased = 1 - Math.Pow(1 - age, 2);       // fast start, gentle stop
+            int radius = (int)(7 + 15 * eased);            // small ring: 7 -> 22 px
+            int alpha = (int)(230 * (1 - age));            // ...and fades
             var color = Color.FromArgb(alpha, ripple.Color);
 
-            using var pen = new Pen(color, 4);
+            e.Graphics.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+            using var pen = new Pen(color, 3);
             e.Graphics.DrawEllipse(pen,
                 ripple.Center.X - radius, ripple.Center.Y - radius, radius * 2, radius * 2);
             using var brush = new SolidBrush(color);
-            e.Graphics.FillEllipse(brush, ripple.Center.X - 5, ripple.Center.Y - 5, 10, 10);
-
-            if (ripple.Label != null)
-            {
-                using var font = new Font("Segoe UI", 13, FontStyle.Bold);
-                var textSize = e.Graphics.MeasureString(ripple.Label, font);
-                var box = new RectangleF(ripple.Center.X + 18, ripple.Center.Y - 14,
-                    textSize.Width + 14, textSize.Height + 8);
-                using var back = new SolidBrush(Color.FromArgb(alpha, Color.Black));
-                e.Graphics.FillRectangle(back, box);
-                using var fore = new SolidBrush(Color.FromArgb(alpha, Color.White));
-                e.Graphics.DrawString(ripple.Label, font, fore, box.X + 7, box.Y + 4);
-            }
+            e.Graphics.FillEllipse(brush, ripple.Center.X - 3, ripple.Center.Y - 3, 6, 6);
         }
     }
 
