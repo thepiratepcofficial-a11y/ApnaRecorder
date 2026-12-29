@@ -40,7 +40,7 @@ public sealed class RecordingSettings
 
     public bool RecordCursor { get; set; } = true;
 
-    /// <summary>Draw a ring where clicks happen (red = left, blue + label = right).</summary>
+    /// <summary>Draw a small ring where clicks happen (red = left, blue = right).</summary>
     public bool HighlightClicks { get; set; } = true;
 
     /// <summary>Zoom-in factor for Ctrl+Shift+Z during recording (1.5 / 2 / 3).</summary>
@@ -58,6 +58,12 @@ public sealed class RecordingSettings
     public bool RecordSystemAudio { get; set; } = true;
     public string? SystemDeviceId { get; set; }
     public double SystemVolume { get; set; } = 1.0; // 0.0 - 1.5
+
+    /// <summary>Show the webcam in a small picture-in-picture box (bottom-right).</summary>
+    public bool WebcamEnabled { get; set; }
+
+    /// <summary>DirectShow webcam name, e.g. "Integrated Camera".</summary>
+    public string? WebcamDeviceName { get; set; }
 
     public string OutputFolder { get; set; } =
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyVideos), "ApnaRecorder");
