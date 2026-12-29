@@ -44,6 +44,7 @@ public sealed class RecorderEngine : IDisposable
     public bool IsRecording { get; private set; }
     public bool IsPaused { get; private set; }
     public bool IsZoomed { get; private set; }
+    public bool IsWebcamOn { get; private set; }
     public TimeSpan Elapsed => _elapsedBeforeCurrentSegment +
         (IsRecording && !IsPaused ? DateTime.UtcNow - _segmentVideoStartedUtc : TimeSpan.Zero);
     private TimeSpan _elapsedBeforeCurrentSegment = TimeSpan.Zero;
@@ -66,6 +67,7 @@ public sealed class RecorderEngine : IDisposable
         _elapsedBeforeCurrentSegment = TimeSpan.Zero;
         _segmentSettings = settings;
         IsZoomed = false;
+        IsWebcamOn = settings.WebcamEnabled && !string.IsNullOrEmpty(settings.WebcamDeviceName);
 
         StartSegment();
         IsRecording = true;
@@ -131,6 +133,18 @@ public sealed class RecorderEngine : IDisposable
         _segmentSettings = ZoomSettings(_zoomArea);
         StartSegment();
         return true;
+    }
+
+    /// <summary>Turn the webcam picture-in-picture on/off mid-recording
+    /// (segment switch, same as zoom).</summary>
+    public async Task ToggleWebcamAsync()
+    {
+        if (!IsRecording || IsPaused || _settings == null) return;
+        if (string.IsNullOrEmpty(_settings.WebcamDeviceName))
+            throw new InvalidOperationException("No webcam detected on this PC.");
+        await CloseSegmentAsync();
+        IsWebcamOn = !IsWebcamOn;
+        StartSegment();
     }
 
     private RecordingSettings ZoomSettings(Rectangle area)
@@ -199,6 +213,7 @@ public sealed class RecorderEngine : IDisposable
     private void StartSegment()
     {
         var s = _segmentSettings ?? _settings!;
+        s.WebcamEnabled = IsWebcamOn;
         int index = _segments.Count;
         _current = new Segment
         {
@@ -278,7 +293,8 @@ public sealed class RecorderEngine : IDisposable
     {
         var sb = new StringBuilder();
         sb.Append("-hide_banner -loglevel error -y ");
-        sb.Append("-f gdigrab ");
+        // Bigger input queue = fewer dropped frames / smoother mouse.
+        sb.Append("-thread_queue_size 1024 -f gdigrab ");
         sb.Append(CultureInfo.InvariantCulture, $"-framerate {s.Fps} ");
         sb.Append(s.RecordCursor ? "-draw_mouse 1 " : "-draw_mouse 0 ");
 
@@ -299,8 +315,24 @@ public sealed class RecorderEngine : IDisposable
         sb.Append($"-i {input} ");
 
         var (targetW, targetH) = TargetSize(s);
-        sb.Append(CultureInfo.InvariantCulture,
-            $"-vf \"fps={s.Fps},scale={targetW}:{targetH}:flags=lanczos,format=yuv420p\" ");
+        if (s.WebcamEnabled && !string.IsNullOrEmpty(s.WebcamDeviceName))
+        {
+            // Webcam picture-in-picture, bottom-right corner of the same video.
+            sb.Append("-thread_queue_size 512 -f dshow -video_size 640x360 -framerate 30 ");
+            sb.Append($"-i video={Ffmpeg.Quote(s.WebcamDeviceName)} ");
+            int camW = Math.Clamp(targetW / 5, 240, 480);
+            int camH = Even(camW * 9 / 16);
+            sb.Append(CultureInfo.InvariantCulture,
+                $"-filter_complex \"[0:v]fps={s.Fps},scale={targetW}:{targetH}:flags=lanczos,format=yuv420p[bg];" +
+                $"[1:v]scale={camW}:{camH}:force_original_aspect_ratio=decrease," +
+                $"pad={camW}:{camH}:(ow-iw)/2:(oh-ih)/2,format=yuv420p[cam];" +
+                $"[bg][cam]overlay=W-w-16:H-h-16[v]\" -map \"[v]\" ");
+        }
+        else
+        {
+            sb.Append(CultureInfo.InvariantCulture,
+                $"-vf \"fps={s.Fps},scale={targetW}:{targetH}:flags=lanczos,format=yuv420p\" ");
+        }
 
         int kbps = Ffmpeg.BitrateKbps(targetW, targetH, s.Fps, s.Quality);
         sb.Append($"-c:v {s.Encoder} {Ffmpeg.PresetArgs(s.Encoder!)} ");
