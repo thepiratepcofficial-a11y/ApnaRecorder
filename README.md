@@ -33,8 +33,11 @@ not built yet.
 | Crash safety: recording is built from finished segments, so a crash does not corrupt everything | Stage 1 |
 | Settings remembered (folder, quality, audio choices) | Stage 1 |
 | Auto monitor-following (recording follows your mouse to another monitor) | Roadmap — Stage 2 |
-| Mouse click highlight: red ring = left click, blue ring + "Right click" label = right click | Stage 1 |
+| Mouse click highlight: small smooth ring, red = left click, blue = right click | Stage 1 |
 | Zoom in/out during recording (Ctrl+Shift+Z, 1.5x/2x/3x, centered on mouse, optional follow) for big screens | Stage 1 (brief switch moment; smooth animated zoom in Stage 3) |
+| Auto-minimize on start, tray icon, vertical side bar with timer + Pause/Zoom/Cam/Stop (hidden from the recording) | v0.3.0 |
+| Webcam picture-in-picture in the same video, on/off during recording, auto-detect + test | v0.3.0 |
+| Microphone and speaker auto-detect with one-click tests | v0.3.0 |
 | Faster capture engine (Windows Graphics Capture / Desktop Duplication) for high fps and games | Roadmap — Stage 3 |
 | H.265 / AV1 options where hardware supports them | Roadmap — Stage 3 |
 | Installer (Inno Setup script included) + free code signing | Roadmap — Stage 4 |
