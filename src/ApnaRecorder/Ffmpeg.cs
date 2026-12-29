@@ -137,6 +137,24 @@ public static class Ffmpeg
         return (process.ExitCode, output.ToString());
     }
 
+    /// <summary>
+    /// Desktop Duplication (ddagrab) captures on the GPU - far smoother mouse
+    /// and far less CPU than GDI capture. Probe one frame to see if this PC
+    /// and FFmpeg build support it; otherwise the engine falls back to gdigrab.
+    /// </summary>
+    public static async Task<bool> ProbeDesktopDuplicationAsync(string ffmpegPath)
+    {
+        try
+        {
+            var (exitCode, _) = await RunAsync(ffmpegPath,
+                "-hide_banner -loglevel error -f lavfi -i ddagrab=output_idx=0:framerate=30 " +
+                "-frames:v 1 -vf hwdownload,format=bgra -f null -",
+                TimeSpan.FromSeconds(15));
+            return exitCode == 0;
+        }
+        catch { return false; }
+    }
+
     /// <summary>Lists webcams through DirectShow (ffmpeg -list_devices).</summary>
     public static async Task<List<string>> ListWebcamsAsync(string ffmpegPath)
     {
