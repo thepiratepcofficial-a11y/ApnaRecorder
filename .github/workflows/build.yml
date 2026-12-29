@@ -1,0 +1,59 @@
+name: Build ApnaRecorder (Windows)
+
+on:
+  push:
+    branches: [main, master]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up .NET 8
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "8.0.x"
+
+      - name: Fetch FFmpeg (LGPL build)
+        shell: pwsh
+        run: ./scripts/fetch-ffmpeg.ps1 -Destination ./publish/ffmpeg
+
+      - name: Publish ApnaRecorder (self-contained, no .NET install needed for users)
+        shell: pwsh
+        run: >
+          dotnet publish src/ApnaRecorder/ApnaRecorder.csproj
+          -c Release -r win-x64 --self-contained true
+          -p:PublishSingleFile=true
+          -o ./publish
+
+      - name: Add licence and readme to the package
+        shell: pwsh
+        run: |
+          Copy-Item LICENSE, THIRD-PARTY-NOTICES.md, README.md ./publish/
+
+      - name: Zip portable package
+        shell: pwsh
+        run: Compress-Archive -Path ./publish/* -DestinationPath ApnaRecorder-windows-x64.zip -Force
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ApnaRecorder-windows-x64
+          path: ApnaRecorder-windows-x64.zip
+
+      - name: Publish GitHub Release (only on version tags like v0.1.0)
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: >
+          gh release create ${{ github.ref_name }} ApnaRecorder-windows-x64.zip
+          --title "ApnaRecorder ${{ github.ref_name }}"
+          --notes "Free and open-source HD screen recorder for Windows. Download the zip, extract it, run ApnaRecorder.exe. No licence key, no ads, no tracking."
