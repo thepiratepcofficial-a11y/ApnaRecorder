@@ -79,9 +79,9 @@ public static class Ffmpeg
     {
         double bitsPerPixel = quality switch
         {
-            QualityPreset.High => 0.14,
-            QualityPreset.SmallFile => 0.045,
-            _ => 0.08
+            QualityPreset.High => 0.22,       // ~13.7 Mbps at 1080p30
+            QualityPreset.SmallFile => 0.032, // ~2.0 Mbps at 1080p30
+            _ => 0.08                        // ~5.0 Mbps at 1080p30
         };
         double kbps = width * (double)height * fps * bitsPerPixel / 1000.0;
         return (int)Math.Clamp(kbps, 400, 40000);
