@@ -31,6 +31,8 @@ jobs:
           dotnet publish src/ApnaRecorder/ApnaRecorder.csproj
           -c Release -r win-x64 --self-contained true
           -p:PublishSingleFile=true
+          -p:EnableCompressionInSingleFile=true
+          -p:DebugType=none -p:DebugSymbols=false
           -o ./publish
 
       - name: Add licence and readme to the package
@@ -50,13 +52,23 @@ jobs:
         shell: pwsh
         run: Compress-Archive -Path ./publish/* -DestinationPath ApnaRecorder-windows-x64.zip -Force
 
-      - name: Upload build artifact
+      - name: Report download sizes
+        shell: pwsh
+        run: |
+          Get-Item installer/Output/ApnaRecorder-Setup.exe, ApnaRecorder-windows-x64.zip |
+            ForEach-Object { "{0}: {1:N1} MB" -f $_.Name, ($_.Length / 1MB) }
+
+      - name: Upload installer artifact (small download for users)
+        uses: actions/upload-artifact@v4
+        with:
+          name: ApnaRecorder-Setup
+          path: installer/Output/ApnaRecorder-Setup.exe
+
+      - name: Upload portable artifact
         uses: actions/upload-artifact@v4
         with:
           name: ApnaRecorder-windows-x64
-          path: |
-            ApnaRecorder-windows-x64.zip
-            installer/Output/ApnaRecorder-Setup.exe
+          path: ApnaRecorder-windows-x64.zip
 
       - name: Publish GitHub Release (only on version tags like v0.1.0)
         if: startsWith(github.ref, 'refs/tags/v')
