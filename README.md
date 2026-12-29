@@ -43,9 +43,12 @@ not built yet.
 
 ## Download and use
 
-1. Download `ApnaRecorder-windows-x64.zip` from the GitHub **Releases** page.
-2. Extract the zip anywhere (Desktop, USB, any folder).
-3. Run `ApnaRecorder.exe`. Nothing to install, no .NET download needed.
+1. Download **`ApnaRecorder-Setup.exe`** from the GitHub **Releases** page and
+   install it (Start menu + desktop shortcut + uninstaller included).
+   A portable `ApnaRecorder-windows-x64.zip` is also available: extract it
+   anywhere and run `ApnaRecorder.exe` - but if Windows Smart App Control
+   blocks `ffmpeg.exe` from the zip, right-click the zip > Properties >
+   tick **Unblock** > OK, then extract again. The installer avoids this.
 4. Pick monitor/area/window, check mic + system audio, press **Start**
    (or Ctrl+Shift+R). Videos save to `Videos\ApnaRecorder` by default.
 
