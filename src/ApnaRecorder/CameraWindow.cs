@@ -17,7 +17,8 @@ public sealed class CameraWindow : FloatingPanel
     private readonly Rectangle _area;
     private int _painting; // 1 = a picture is on its way to the screen
 
-    public event Action? HideClicked;
+    public event Action? HideClicked, FirstPicture;
+    private bool _hasPicture;
 
     protected override SizeF DesignSize => _design;
 
@@ -64,10 +65,19 @@ public sealed class CameraWindow : FloatingPanel
         if (Interlocked.Exchange(ref _painting, 1) == 1) return;
         try
         {
-            if (IsHandleCreated) BeginInvoke(() => { _painting = 0; if (Visible) { Invalidate(); Update(); } });
+            if (IsHandleCreated) BeginInvoke(() => { _painting = 0; NewPicture(); });
             else _painting = 0;
         }
         catch (InvalidOperationException) { _painting = 0; /* closing */ }
+    }
+
+    private void NewPicture()
+    {
+        if (IsDisposed) return;
+        if (Visible) { Invalidate(); Update(); }
+        if (_hasPicture) return;
+        _hasPicture = true;
+        FirstPicture?.Invoke();
     }
 
     protected override void DrawBackground(Graphics g)
