@@ -62,6 +62,7 @@ public sealed class RecorderEngine : IDisposable
     /// <summary>Null when the webcam is switched off.</summary>
     public CameraState? WebcamState => IsWebcamOn ? _camera?.State : null;
     private volatile CameraFeed? _camera;
+    private Task _cameraClosing = Task.CompletedTask;
 
     /// <summary>
     /// Every webcam picture exactly as it goes into the video, for the preview on the screen.
@@ -98,6 +99,36 @@ public sealed class RecorderEngine : IDisposable
     private double _lastVideoSeconds;
     private DateTime _lastProgressUtc;
     private int _slowReports;
+
+    private readonly StringBuilder _report = new();
+    private int _dropped, _repeated;
+
+    /// <summary>Facts about the last recording, for finding out why something was slow. Stays on this PC.</summary>
+    public static string ReportPath => Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "ApnaRecorder", "last-recording.txt");
+
+    private void Report(string line) { lock (_report) _report.AppendLine(line); }
+
+    private async Task<T> TimedAsync<T>(string step, Func<Task<T>> work)
+    {
+        var watch = Stopwatch.StartNew();
+        var result = await work();
+        Report($"  {step}: {watch.Elapsed.TotalSeconds:0.0} s");
+        return result;
+    }
+
+    private void WriteReportHead(RecordingSettings s)
+    {
+        var (w, h) = CaptureCommand.TargetSize(s);
+        lock (_report) _report.Clear();
+        _dropped = _repeated = 0;
+        Report($"ApnaRecorder recording report, {DateTime.Now:yyyy-MM-dd HH:mm}");
+        Report($"Windows build {Environment.OSVersion.Version.Build}, {Environment.ProcessorCount} processor threads");
+        Report("Graphics cards: " + string.Join(", ", SystemInterop.GraphicsCards()) + $" (screen is on card {Math.Max(0, s.MonitorAdapter) + 1})");
+        Report("Power: " + (SystemInformation.PowerStatus.PowerLineStatus == PowerLineStatus.Offline ? "BATTERY (Windows slows the PC down)" : "charger"));
+        Report($"Capture: {CaptureMethodName}, encoder {Ffmpeg.FriendlyEncoderName(s.Encoder!)}");
+        Report($"Video: {w}x{h}, {s.Fps} fps, {s.Quality}; webcam {(s.WebcamEnabled ? s.WebcamLook.Background.ToString() : "off")}");
+    }
 
     public RecorderEngine(string ffmpegPath) => _ffmpegPath = ffmpegPath;
 
@@ -158,6 +189,7 @@ public sealed class RecorderEngine : IDisposable
         }
         IsRecording = true;
         IsPaused = false;
+        WriteReportHead(settings);
     }
 
     /// <summary>Waits until a picture really arrives, so the timer never runs over an empty recording.</summary>
@@ -184,7 +216,7 @@ public sealed class RecorderEngine : IDisposable
     {
         if (_camera != null) return;
         var s = _settings!;
-        var camera = new CameraFeed(_ffmpegPath, s.Webcam!, CaptureCommand.WebcamBox(s).Size, s.WebcamLook, s.Fps);
+        var camera = new CameraFeed(_ffmpegPath, s.Webcam!, CaptureCommand.WebcamBox(s).Size, s.WebcamLook, s.Fps, _cameraClosing);
         camera.Arrived += picture => CameraPicture?.Invoke(picture);
         _camera = camera;
     }
@@ -193,7 +225,7 @@ public sealed class RecorderEngine : IDisposable
     {
         var camera = _camera;
         _camera = null;
-        if (camera != null) _ = Task.Run(camera.Dispose); // may take a second, nothing has to wait for it
+        if (camera != null) _cameraClosing = Task.Run(camera.Dispose); // may take a second; only the next start of the camera waits for it
     }
 
     private void DropWebcam()
@@ -303,12 +335,18 @@ public sealed class RecorderEngine : IDisposable
 
     // -------------------------------------------------------------------- stop
 
+    /// <summary>How long the last <see cref="StopAsync"/> took.</summary>
+    public TimeSpan SavingTime { get; private set; }
+
     /// <summary>Stops, adds zooms, mixes audio, joins segments. Returns the final MP4 path.</summary>
     public async Task<string> StopAsync(Action<string>? status = null)
     {
         if (!IsRecording || _settings == null) throw new InvalidOperationException("Not recording.");
         while (_switching) await Task.Delay(50);
+        var saving = Stopwatch.StartNew();
         if (!IsPaused) await CloseSegmentAsync();
+        Report($"Length {_segments.Sum(x => x.Duration.TotalSeconds):0.0} s, {_segments.Count} part(s), left out {_dropped}, repeated {_repeated} pictures (last part)");
+        Report($"Saving:\n  finish the capture: {saving.Elapsed.TotalSeconds:0.0} s");
         IsRecording = false;
         IsPaused = false;
         StopCamera(); // its light goes off now, not after the video is finished
@@ -325,9 +363,20 @@ public sealed class RecorderEngine : IDisposable
         var finished = new List<string>();
         for (int i = 0; i < _segments.Count; i++)
         {
-            var video = await AddZoomsAsync(_segments[i], status);
-            status?.Invoke("Mixing audio...");
-            finished.Add(await MuxSegmentAsync(_segments[i], video, i));
+            int index = i;
+            var segment = _segments[i];
+            // Sound and zoom at the same time: neither has to wait for the other.
+            var video = TimedAsync("zoom", () => AddZoomsAsync(segment, status));
+            if (video.IsCompletedSuccessfully)
+            {
+                status?.Invoke("Mixing audio...");
+                finished.Add(await TimedAsync("sound", () => MuxSegmentAsync(segment, video.Result, index)));
+                continue;
+            }
+            var sound = TimedAsync("sound", () => MuxSegmentAsync(segment, null, index));
+            var soundFile = await sound;
+            var picture = await video;
+            finished.Add(await TimedAsync("put together", () => JoinSoundAsync(picture, soundFile, index)));
         }
 
         // 2) One segment: just move it. Several: join with stream copy.
@@ -350,6 +399,14 @@ public sealed class RecorderEngine : IDisposable
         }
 
         try { Directory.Delete(_sessionFolder!, recursive: true); } catch { /* leave temp behind */ }
+        SavingTime = saving.Elapsed;
+        Report($"  everything: {SavingTime.TotalSeconds:0.0} s, {new FileInfo(finalPath).Length / 1048576.0:0.0} MB");
+        try
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(ReportPath)!);
+            lock (_report) File.WriteAllText(ReportPath, _report.ToString());
+        }
+        catch { /* only information */ }
         return finalPath;
     }
 
@@ -471,12 +528,16 @@ public sealed class RecorderEngine : IDisposable
     /// <summary>Compares video time with real time every few seconds.</summary>
     private void WatchSpeed(string? line)
     {
-        if (line == null || Ffmpeg.ProgressSeconds(line) is not { } seconds) return;
+        if (line == null) return;
+        if (line.StartsWith("drop_frames=", StringComparison.Ordinal)) int.TryParse(line.AsSpan(12), out _dropped);
+        if (line.StartsWith("dup_frames=", StringComparison.Ordinal)) int.TryParse(line.AsSpan(11), out _repeated);
+        if (Ffmpeg.ProgressSeconds(line) is not { } seconds) return;
         _videoSeconds = seconds;
         double real = (DateTime.UtcNow - _lastProgressUtc).TotalSeconds;
         if (real < 3) return;
         bool slow = seconds - _lastVideoSeconds < real * 0.85;
         _slowReports = slow ? _slowReports + 1 : 0;
+        if (slow) Report($"  at {Elapsed:mm\\:ss}: only {(seconds - _lastVideoSeconds) / real * 100:0}% of real time, PC too slow");
         IsFallingBehind = _slowReports >= 3;
         _lastVideoSeconds = seconds;
         _lastProgressUtc = DateTime.UtcNow;
@@ -582,15 +643,26 @@ public sealed class RecorderEngine : IDisposable
 
     // ------------------------------------------------------------------- muxing
 
-    private async Task<string> MuxSegmentAsync(Segment segment, string video, int index)
+    private async Task<string> JoinSoundAsync(string video, string sound, int index)
+    {
+        var output = Path.Combine(_sessionFolder!, $"segment{index}-final.mp4");
+        var (exit, log) = await Ffmpeg.RunAsync(_ffmpegPath, $"-hide_banner -loglevel error -y -i {Ffmpeg.Quote(video)} -i {Ffmpeg.Quote(sound)} " +
+            $"-map 0:v -map 1:a? -c copy -movflags +faststart {Ffmpeg.Quote(output)}", TimeSpan.FromHours(6));
+        if (exit != 0 || !File.Exists(output))
+            throw new InvalidOperationException("Mixing audio failed. Video parts are safe in:\n" + _sessionFolder + "\n\n" + Tail(log));
+        return output;
+    }
+
+    /// <param name="video">Null = only make the sound file; it is joined with the picture later.</param>
+    private async Task<string> MuxSegmentAsync(Segment segment, string? video, int index)
     {
         var s = _settings!;
         bool hasMic = segment.MicPath != null && File.Exists(segment.MicPath);
         bool hasSystem = segment.SystemPath != null && File.Exists(segment.SystemPath);
 
-        var output = Path.Combine(_sessionFolder!, $"segment{index}-final.mp4");
+        var output = Path.Combine(_sessionFolder!, $"segment{index}-{(video == null ? "sound" : "final")}.mp4");
         var sb = new StringBuilder("-hide_banner -loglevel error -y ");
-        sb.Append($"-i {Ffmpeg.Quote(video)} ");
+        sb.Append($"-i {Ffmpeg.Quote(video ?? segment.VideoPath)} "); // for a sound file only its place in the list counts
         if (hasMic) sb.Append($"-i {Ffmpeg.Quote(segment.MicPath!)} ");
         if (hasSystem) sb.Append($"-i {Ffmpeg.Quote(segment.SystemPath!)} ");
 
@@ -599,7 +671,8 @@ public sealed class RecorderEngine : IDisposable
         int inputIndex = 1;
         if (hasMic)
         {
-            filters.Add(AudioFilter(inputIndex++, s.MicrophoneVolume, (segment.MicStartedUtc - segment.VideoStartUtc).TotalSeconds, "mic"));
+            filters.Add(AudioFilter(inputIndex++, s.MicrophoneVolume, (segment.MicStartedUtc - segment.VideoStartUtc).TotalSeconds, "mic",
+                s.ClearVoice ? VoiceCleaner.Prepare(_sessionFolder!) : ""));
             labels.Add("[mic]");
         }
         if (hasSystem)
@@ -615,21 +688,30 @@ public sealed class RecorderEngine : IDisposable
             labels.Add("[none]");
         }
 
+        // Silence up to the end of the video and not a moment more: endless padding could keep FFmpeg busy long after the end.
+        string pad = string.Create(CultureInfo.InvariantCulture, $"apad=whole_dur={segment.Duration.TotalSeconds:0.###}");
         if (labels.Count == 2)
-            filters.Add($"{labels[0]}{labels[1]}amix=inputs=2:duration=longest:dropout_transition=0:normalize=0,apad[aout]");
+            filters.Add($"{labels[0]}{labels[1]}amix=inputs=2:duration=longest:dropout_transition=0:normalize=0,{pad}[aout]");
         else if (labels.Count == 1)
-            filters.Add($"{labels[0]}apad[aout]");
+            filters.Add($"{labels[0]}{pad}[aout]");
 
         if (labels.Count > 0)
         {
             sb.Append($"-filter_complex \"{string.Join(";", filters)}\" ");
-            sb.Append("-map 0:v -map \"[aout]\" -c:v copy -c:a aac -b:a 160k -ar 48000 -ac 2 ");
+            sb.Append((video == null ? "" : "-map 0:v -c:v copy ") + "-map \"[aout]\" -c:a aac -b:a 160k -ar 48000 -ac 2 ");
             sb.Append(CultureInfo.InvariantCulture, $"-t {segment.Duration.TotalSeconds:0.###} ");
         }
+        else if (video == null) return segment.VideoPath; // nothing to mix; "1:a?" finds no sound there
         else sb.Append("-map 0:v -c copy ");
         sb.Append("-movflags +faststart ").Append(Ffmpeg.Quote(output));
 
-        var (exit, log) = await Ffmpeg.RunAsync(_ffmpegPath, sb.ToString(), TimeSpan.FromHours(6));
+        var (exit, log) = await Ffmpeg.RunAsync(_ffmpegPath, sb.ToString(), TimeSpan.FromHours(6), folder: _sessionFolder);
+        if ((exit != 0 || !File.Exists(output)) && s.ClearVoice && hasMic)
+        {
+            Warning = "The voice could not be cleaned, so it was saved as it was recorded.";
+            s.ClearVoice = false;
+            return await MuxSegmentAsync(segment, video, index);
+        }
         if (exit != 0 || !File.Exists(output))
             throw new InvalidOperationException("Mixing audio failed. Video parts are safe in:\n" +
                                                 _sessionFolder + "\n\n" + Tail(log));
@@ -637,13 +719,13 @@ public sealed class RecorderEngine : IDisposable
     }
 
     /// <param name="offsetSeconds">Sound start minus picture start. Positive: wait. Negative: drop the early sound.</param>
-    public static string AudioFilter(int input, double volume, double offsetSeconds, string label)
+    public static string AudioFilter(int input, double volume, double offsetSeconds, string label, string cleaner = "")
     {
         int delayMs = Math.Max(0, (int)Math.Round(offsetSeconds * 1000));
         double skip = Math.Max(0, -offsetSeconds);
         // aformat forces stereo so adelay always gets two channels (mic may be mono).
         return string.Create(CultureInfo.InvariantCulture,
-            $"[{input}:a]atrim=start={skip:0.###},asetpts=PTS-STARTPTS,aresample=48000,aformat=channel_layouts=stereo," +
+            $"[{input}:a]atrim=start={skip:0.###},asetpts=PTS-STARTPTS,{(cleaner.Length > 0 ? cleaner + "," : "")}aresample=48000,aformat=channel_layouts=stereo," +
             $"volume={volume:0.00},adelay={delayMs}|{delayMs}[{label}]");
     }
 
