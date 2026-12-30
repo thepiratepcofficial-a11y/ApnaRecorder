@@ -74,8 +74,9 @@ jobs:
         shell: pwsh
         run: |
           $ff = "publish/ffmpeg/ffmpeg.exe"
-          & $ff -hide_banner -version | Select-Object -First 1
+          $versionOut = & $ff -hide_banner -version 2>&1 | Out-String
           if ($LASTEXITCODE -ne 0) { throw "ffmpeg.exe does not start" }
+          ($versionOut -split "`n")[0]
           $have = (& $ff -hide_banner -filters 2>&1) + (& $ff -hide_banner -encoders 2>&1) | Out-String
           foreach ($need in "ddagrab","gfxcapture","scale_d3d11","zoompan","overlay","h264_qsv","h264_nvenc","h264_amf","h264_mf","libopenh264","mp3_mf") {
             if ($have -notmatch "\b$need\b") { throw "ffmpeg.exe has no $need" }
