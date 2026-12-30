@@ -1,4 +1,3 @@
-using System.Buffers.Binary;
 using System.Globalization;
 using System.Text;
 
@@ -34,27 +33,32 @@ public static class ZoomRenderer
         var pieces = await SplitAsync(ffmpeg, video, folder, ranges, duration);
         bool Zoomed(Piece p) => ranges.Any(r => p.Start < r.End && p.End > r.Start);
 
-        double total = pieces.Where(Zoomed).Sum(p => p.End - p.Start), done = 0;
-        async Task Render(Piece p, int number)
+        // The zoom filter uses only one processor core, so several pieces are rendered side by side.
+        async Task RenderAll(List<Piece> wanted)
         {
-            p.Rendered = Path.Combine(folder, $"zoomed{number}.mp4");
-            await RenderPieceAsync(ffmpeg, p, w, h, startView, steps, s, method, webcamBox, webcamVisible ?? new[] { (0.0, duration) },
-                sec => progress?.Invoke(Math.Clamp((done + sec) / Math.Max(0.1, total), 0, 1)));
-            done += p.End - p.Start;
+            double total = Math.Max(0.1, wanted.Sum(p => p.End - p.Start));
+            var done = new double[wanted.Count];
+            using var free = new SemaphoreSlim(Math.Clamp(Environment.ProcessorCount / 2, 1, 4));
+            await Task.WhenAll(wanted.Select(async (p, i) =>
+            {
+                await free.WaitAsync();
+                try
+                {
+                    p.Rendered = Path.Combine(folder, $"zoomed{pieces.IndexOf(p)}.mp4");
+                    await RenderPieceAsync(ffmpeg, p, w, h, startView, steps, s, method, webcamBox, webcamVisible ?? new[] { (0.0, duration) },
+                        sec => { done[i] = sec; progress?.Invoke(Math.Clamp(done.Sum() / total, 0, 1)); });
+                }
+                finally { free.Release(); }
+            }));
         }
 
-        for (int i = 0; i < pieces.Count; i++)
-            if (Zoomed(pieces[i])) await Render(pieces[i], i);
+        await RenderAll(pieces.Where(Zoomed).ToList());
 
         // Copied and rendered parts may only be joined when their H.264 headers are the same.
         // They normally are (same encoder, same settings); if not, render every part.
-        var header = Mp4Header.AvcConfig(pieces.First(p => p.Rendered != null).Rendered!);
-        if (pieces.Any(p => p.Rendered == null && !Mp4Header.AvcConfig(p.File).AsSpan().SequenceEqual(header)))
-        {
-            total = duration; done = pieces.Where(p => p.Rendered != null).Sum(p => p.End - p.Start);
-            for (int i = 0; i < pieces.Count; i++)
-                if (pieces[i].Rendered == null) await Render(pieces[i], i);
-        }
+        var header = Mp4File.AvcConfig(pieces.First(p => p.Rendered != null).Rendered!);
+        if (pieces.Any(p => p.Rendered == null && !Mp4File.AvcConfig(p.File).AsSpan().SequenceEqual(header)))
+            await RenderAll(pieces.Where(p => p.Rendered == null).ToList());
         if (pieces.Count == 1) return pieces[0].Rendered!;
 
         var list = new StringBuilder("ffconcat version 1.0\n");
@@ -111,7 +115,9 @@ public static class ZoomRenderer
         List<(double Start, double End)> ranges, double duration)
     {
         // A cut lands on the next key frame (one every 2 seconds), so ask 2 seconds early.
-        var cuts = ranges.SelectMany(r => new[] { r.Start - 2.05, r.End }).Where(t => t > 0.5 && t < duration - 0.5)
+        // Long zoomed parts are cut into pieces of about 10 seconds, so all processor cores get work.
+        var cuts = ranges.SelectMany(r => Enumerable.Range(1, (int)((r.End - r.Start) / 10)).Select(n => r.Start + n * 10.0)
+                .Where(t => t < r.End - 4).Concat(new[] { r.Start - 2.05, r.End })).Where(t => t > 0.5 && t < duration - 0.5)
             .Distinct().OrderBy(t => t).Select(t => t.ToString("0.###", CultureInfo.InvariantCulture)).ToList();
         if (cuts.Count == 0) return new List<Piece> { new() { File = video, Start = 0, End = duration } };
 
@@ -203,36 +209,5 @@ public static class ZoomRenderer
     {
         var (exit, log) = await Ffmpeg.RunAsync(ffmpeg, args, TimeSpan.FromHours(6), default, progress);
         if (exit != 0) throw new InvalidOperationException("Zoom rendering failed.\n" + log);
-    }
-}
-
-/// <summary>Reads the H.264 header block of an MP4 file.</summary>
-public static class Mp4Header
-{
-    public static byte[] AvcConfig(string path)
-    {
-        using var file = File.OpenRead(path);
-        var head = new byte[16];
-        while (file.Position + 8 <= file.Length)
-        {
-            long start = file.Position;
-            file.ReadExactly(head, 0, 8);
-            long size = BinaryPrimitives.ReadUInt32BigEndian(head);
-            if (size == 1) { file.ReadExactly(head, 8, 8); size = BinaryPrimitives.ReadInt64BigEndian(head.AsSpan(8)); }
-            if (size == 0) size = file.Length - start;
-            if (size < 8) break;
-            if (head[4] == 'm' && head[5] == 'o' && head[6] == 'o' && head[7] == 'v')
-            {
-                var moov = new byte[size];
-                file.Position = start;
-                file.ReadExactly(moov, 0, moov.Length);
-                int at = moov.AsSpan().IndexOf("avcC"u8);
-                if (at < 4) break;
-                int length = BinaryPrimitives.ReadInt32BigEndian(moov.AsSpan(at - 4));
-                return moov.AsSpan(at, Math.Clamp(length - 4, 0, moov.Length - at)).ToArray();
-            }
-            file.Position = start + size;
-        }
-        return Array.Empty<byte>();
     }
 }
