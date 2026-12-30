@@ -5,7 +5,7 @@
 
 #define AppName "ApnaRecorder"
 #ifndef AppVersion
-  #define AppVersion "0.6.0"
+  #define AppVersion "0.6.1"
 #endif
 #define AppExe "ApnaRecorder.exe"
 
@@ -13,6 +13,8 @@
 AppId={{8F2C1E44-7A3B-4D9E-B1C6-5A0E9D2F4B71}
 AppName={#AppName}
 AppVersion={#AppVersion}
+AppVerName={#AppName} {#AppVersion}
+UninstallDisplayName={#AppName} {#AppVersion}
 AppPublisher=ApnaRecorder contributors
 AppPublisherURL=https://github.com/thepiratepcofficial-a11y/ApnaRecorder
 AppSupportURL=https://github.com/thepiratepcofficial-a11y/ApnaRecorder/issues
@@ -33,6 +35,11 @@ MinVersion=10.0.17763
 CloseApplications=yes
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
+
+; The version is visible in the title of the installer window and in its texts.
+[Messages]
+SetupAppTitle={#AppName} {#AppVersion} Setup
+SetupWindowTitle={#AppName} {#AppVersion} Setup
 
 [Tasks]
 Name: "desktopicon"; Description: "Create a desktop shortcut"; GroupDescription: "Shortcuts:"
