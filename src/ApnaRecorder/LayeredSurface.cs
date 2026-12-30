@@ -23,7 +23,6 @@ public class LayeredSurface : Form
         FormBorderStyle = FormBorderStyle.None;
         StartPosition = FormStartPosition.Manual;
         ShowInTaskbar = false;
-        TopMost = true;
     }
 
     protected override CreateParams CreateParams
@@ -31,7 +30,9 @@ public class LayeredSurface : Form
         get
         {
             var cp = base.CreateParams;
-            cp.ExStyle |= 0x80000 | 0x80; // WS_EX_LAYERED | WS_EX_TOOLWINDOW (not in Alt+Tab)
+            // WS_EX_LAYERED | WS_EX_TOOLWINDOW (not in Alt+Tab) | WS_EX_TOPMOST. The TopMost property is not
+            // used: Windows Forms moves the keyboard focus to a TopMost form whenever it is shown.
+            cp.ExStyle |= 0x80000 | 0x80 | 0x8;
             return cp;
         }
     }
