@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Runtime.InteropServices;
 using NAudio.CoreAudioApi;
 using NAudio.Wave;
+using NAudio.Wave.SampleProviders;
 
 namespace ApnaRecorder;
 
@@ -51,6 +52,25 @@ public static class AudioDevices
         }
         return enumerator.EnumerateAudioEndPoints(flow, DeviceState.Active).FirstOrDefault()
             ?? throw new InvalidOperationException(flow == DataFlow.Capture ? "no microphone is connected" : "no speaker is connected");
+    }
+}
+
+/// <summary>Plays a short sound file, for the microphone test.</summary>
+public static class AudioPlayer
+{
+    /// <param name="speakerId">Null = the Windows default speakers.</param>
+    public static async Task PlayAsync(string path, string? speakerId, float volume)
+    {
+        using var speaker = AudioDevices.Resolve(speakerId, DataFlow.Render);
+        using var reader = new WaveFileReader(path);
+        using var output = new WasapiOut(speaker, AudioClientShareMode.Shared, true, 200);
+        var done = new TaskCompletionSource<Exception?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        output.PlaybackStopped += (_, e) => done.TrySetResult(e.Exception);
+        output.Init(new SampleToWaveProvider(new VolumeSampleProvider(reader.ToSampleProvider()) { Volume = volume }));
+        output.Play();
+        // A speaker that was just unplugged may never report the end.
+        if (await Task.WhenAny(done.Task, Task.Delay(reader.TotalTime + TimeSpan.FromSeconds(3))) == done.Task && await done.Task is { } problem)
+            throw problem;
     }
 }
 
