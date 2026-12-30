@@ -688,11 +688,12 @@ public sealed class MainForm : Form
 
     private void ToggleDrawing()
     {
-        if (_drawing != null) { _drawing.Close(); return; }
+        if (_drawing != null) { _drawing.Close(); _bar?.SetDraw(false); return; }
         _drawing = new DrawOverlay();
         _drawing.FormClosing += (_, _) => { if (_bar != null) _bar.Owner = null; }; // or the bar would close too
         _drawing.FormClosed += (_, _) => _drawing = null;
         _drawing.Show();
+        _bar?.SetDraw(true);
         if (_bar != null) _bar.Owner = _drawing; // keeps Pause and Stop clickable above the drawing
     }
 
