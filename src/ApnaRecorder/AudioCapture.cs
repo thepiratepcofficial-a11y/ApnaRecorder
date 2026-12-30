@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Runtime.InteropServices;
 using NAudio.CoreAudioApi;
 using NAudio.Wave;
 
@@ -50,7 +51,14 @@ public sealed class AudioTrackRecorder : IDisposable
     private readonly WaveFileWriter _writer;
     private readonly Stopwatch _clock = new();
     private readonly object _lock = new();
+    private readonly WaveFormat _fileFormat;
+    private readonly bool _floatInput;
+    private byte[] _converted = Array.Empty<byte>();
     private long _bytesWritten;
+
+    // Sound arrives in uneven lumps. Only a hole bigger than this is real silence;
+    // filling smaller ones would put clicks into the voice.
+    private const double GapToleranceSeconds = 0.12;
     private bool _stopped;
 
     public string FilePath { get; }
@@ -63,7 +71,11 @@ public sealed class AudioTrackRecorder : IDisposable
     {
         _capture = capture;
         FilePath = filePath;
-        _writer = new WaveFileWriter(filePath, capture.WaveFormat);
+        var format = capture.WaveFormat;
+        _floatInput = format.Encoding == WaveFormatEncoding.IeeeFloat && format.BitsPerSample == 32;
+        // 16-bit instead of 32-bit float: half the disk writing, and the 4 GB WAV limit is twice as far away.
+        _fileFormat = _floatInput ? new WaveFormat(format.SampleRate, 16, format.Channels) : format;
+        _writer = new WaveFileWriter(filePath, _fileFormat);
         _capture.DataAvailable += OnDataAvailable;
     }
 
@@ -87,23 +99,48 @@ public sealed class AudioTrackRecorder : IDisposable
         lock (_lock)
         {
             if (_stopped) return;
-            PadSilenceTo(_clock.Elapsed);
-            float peak = PeakLevel * 0.85f;
-            for (int i = 0; i + 3 < e.BytesRecorded; i += 16)
-            {
-                float sample = Math.Abs(BitConverter.ToSingle(e.Buffer, i));
-                if (sample > peak) peak = sample;
-            }
-            PeakLevel = Math.Min(1f, peak);
-            _writer.Write(e.Buffer, 0, e.BytesRecorded);
-            _bytesWritten += e.BytesRecorded;
+            if (e.BytesRecorded == 0) return;
+            var (data, count, peak) = Convert(e.Buffer, e.BytesRecorded);
+            PeakLevel = Math.Min(1f, Math.Max(peak, PeakLevel * 0.85f));
+
+            // This block was heard during the time just before now, so silence is only
+            // missing up to the moment where the block begins.
+            double blockSeconds = count / (double)_fileFormat.AverageBytesPerSecond;
+            double blockStart = _clock.Elapsed.TotalSeconds - blockSeconds;
+            double written = _bytesWritten / (double)_fileFormat.AverageBytesPerSecond;
+            if (blockStart - written > GapToleranceSeconds) PadSilenceTo(TimeSpan.FromSeconds(blockStart));
+            _writer.Write(data, 0, count);
+            _bytesWritten += count;
         }
+    }
+
+    private (byte[] Data, int Count, float Peak) Convert(byte[] buffer, int bytes)
+    {
+        if (!_floatInput)
+        {
+            float top = 0;
+            if (_fileFormat.BitsPerSample == 16)
+                foreach (short v in MemoryMarshal.Cast<byte, short>(buffer.AsSpan(0, bytes)))
+                    top = Math.Max(top, Math.Abs(v / 32768f));
+            return (buffer, bytes, top);
+        }
+        var input = MemoryMarshal.Cast<byte, float>(buffer.AsSpan(0, bytes));
+        if (_converted.Length < input.Length * 2) _converted = new byte[input.Length * 2];
+        var output = MemoryMarshal.Cast<byte, short>(_converted.AsSpan());
+        float peak = 0;
+        for (int i = 0; i < input.Length; i++)
+        {
+            float v = Math.Clamp(input[i], -1f, 1f);
+            peak = Math.Max(peak, Math.Abs(v));
+            output[i] = (short)(v * 32767f);
+        }
+        return (_converted, input.Length * 2, peak);
     }
 
     /// <summary>Writes silence so the WAV length matches real elapsed time.</summary>
     private void PadSilenceTo(TimeSpan elapsed)
     {
-        var format = _capture.WaveFormat;
+        var format = _fileFormat;
         long expected = (long)(elapsed.TotalSeconds * format.AverageBytesPerSecond);
         expected -= expected % format.BlockAlign;
         long missing = expected - _bytesWritten;
@@ -129,6 +166,7 @@ public sealed class AudioTrackRecorder : IDisposable
             if (_stopped) return;
             _stopped = true;
         }
+        PeakLevel = 0;
         try { _capture.StopRecording(); } catch { /* device may already be gone */ }
         lock (_lock)
         {
