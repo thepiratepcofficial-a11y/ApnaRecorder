@@ -4,36 +4,63 @@
 
 | Layer | Choice | Why |
 |---|---|---|
-| Language/UI | C# .NET 8, WinForms | Lightweight, fast startup, easy single-file publish, runs well on low-end PCs (tested target: i5 4th-gen, 8 GB RAM, Windows 11). |
-| Capture | FFmpeg `gdigrab` | Reliable on Windows 10/11, supports monitor rectangle, custom area, all-monitors virtual screen, single window (`hwnd=`), cursor on/off. No extra drivers. |
+| Language/UI | C# .NET 10, WinForms | Lightweight, fast startup, easy single-file publish, runs well on low-end PCs (tested target: i5 4th-gen, 8 GB RAM, Windows 11). |
+| Capture | FFmpeg `ddagrab` (Desktop Duplication), `gfxcapture` (Windows Graphics Capture), `gdigrab` as last fallback | The first method that really records a test clip is used, or the winner of the smoothness test. See "Capture paths". |
 | Encoding | FFmpeg H.264, probed in order: NVENC → Quick Sync → AMF → Media Foundation → libx264 (if present) → OpenH264 | Hardware encoding keeps CPU free; the probe test-encodes so a listed-but-broken encoder is never chosen. |
-| FFmpeg build | BtbN **LGPL shared** build, separate `ffmpeg` folder/process | Keeps the app MIT and freely shareable. GPL-only libx264/libx265 are absent by design; OpenH264 is the software fallback. |
+| FFmpeg build | Own minimal **LGPL** build (`scripts/build-ffmpeg-min.sh`), separate `ffmpeg` folder/process | About 25 MB instead of 150+ MB. Keeps the app MIT and freely shareable. GPL-only libx264/libx265 are absent by design; OpenH264 is the software fallback. |
 | Audio | NAudio WASAPI: `WasapiCapture` (mic) + `WasapiLoopbackCapture` (system) | The correct Windows APIs; device enumeration for pickers; loopback silence is padded from the clock to prevent A/V drift. |
 | Container | MP4, H.264 + AAC 160 kbps, `+faststart` | Plays everywhere, uploads everywhere. |
 | Pause | Segment model: pause closes a segment, resume starts a new one, stop joins with stream copy | True pause with no re-encode, and crash safety as a bonus. |
 | Licence | MIT (app) | Share with friends/users, even commercially. |
 
-### Known Stage-1 limits (honest list)
+### Capture paths (`CaptureCommand.cs`)
 
-- `gdigrab` is GDI-based: fine for desktop/tutorials at 30 fps, but heavy
-  games and 60 fps Full HD can drop frames on low-end PCs. Stage 3 replaces
-  capture with Windows Graphics Capture / Desktop Duplication (DXGI), which
-  is GPU-accelerated. The engine boundary (`RecorderEngine`) is where that
-  swap happens; UI and audio stay.
-- Some GPU-accelerated or protected windows (DRM video, some games) can
-  record black with any GDI capture. This is a Windows protection, not a bug
-  to "fix" around.
-- Window capture follows the window handle; if the window is resized
-  mid-recording the picture is scaled to the size chosen at start.
-- All-monitors recording uses the virtual-screen rectangle; monitors with
-  very different scaling are recorded at physical pixels (PerMonitorV2 DPI
-  awareness is on, so rectangles are correct).
-- The app is unsigned until free SignPath signing is set up on the public
-  repo; SmartScreen "More info → Run anyway" until then.
+| Method | Path | Used for |
+|---|---|---|
+| GpuDirect | ddagrab → `scale_d3d11` (NV12) → encoder | NVENC, AMF, Media Foundation |
+| GpuCopy | ddagrab → `scale_d3d11` (NV12) → `hwdownload` → encoder | Intel Quick Sync, webcam overlay |
+| WgcCopy | gfxcapture → same as GpuCopy | single windows and fallback on Windows 11 |
+| CpuConvert | ddagrab → `hwdownload` (BGRA) → `scale` → encoder | drivers without a video processor |
+| Gdi | gdigrab → `scale` → encoder | everything else |
+
+**Why Quick Sync has no zero-copy path.** `hwmap=derive_device=qsv` needs frame pools
+without a fixed size, and FFmpeg only supports those with a oneVPL 2.9+ driver. 4th-gen Intel uses the
+old Media SDK driver (1.x). Forcing a fixed pool (`extra_hw_frames`) is worse: ddagrab
+textures are render targets, for which FFmpeg passes no slice number to the driver, so
+it could encode the wrong picture. GpuCopy moves 3 MB instead of 8 MB per 1080p frame and does
+no pixel work on the CPU.
+
+### Rules that keep the mouse smooth
+
+- No low-level mouse hook. Windows waits for a hook on every mouse movement of the whole PC.
+- No full-screen overlay while recording. Click rings are 48 x 48 windows that exist for 0.55 s.
+- Nothing that waits for Explorer or a disk runs on a fast UI timer.
+- FFmpeg opts out of Windows 11 power throttling; `av_usleep` uses the high-resolution timer
+  (patch 0001). Normal sleeps are rounded to about 15.6 ms, almost one whole frame at 60 fps.
+
+### Zoom
+
+The capture always records the full picture. `RecorderEngine` stores only time and place of each
+zoom. On Stop, `ZoomRenderer` cuts the video at key frames around the zoomed ranges,
+renders only those with `zoompan`, and joins everything with stream copy. The parts must have the same
+H.264 header (`Mp4Header.AvcConfig`); if they do not, the whole segment is rendered.
+
+### Sound sync
+
+The first captured frame prints its clock time (`setpts` with `print(time(0))`). Sound is
+delayed or trimmed against that moment, not against the start of the FFmpeg process.
+
+### Known limits
+
+- Protected windows (DRM video) are recorded black. This is a Windows protection.
+- All monitors together use GDI capture and are heavier.
+- Zoom needs time after Stop: roughly a quarter to a half of the zoomed duration on a 4th-gen i5 (estimate).
+- With a video size below the screen size, zoomed parts are enlarged from the smaller video.
+- The app is unsigned until SignPath is set up (docs/CODE-SIGNING.md).
 
 ## Stages
 
-1. **Stage 1 (current source):** monitor / all monitors / area / window,
+1. **Stage 1 (done):** monitor / all monitors / area / window,
    mic + system audio with volumes, cursor, quality/fps/resolution,
    hardware-encoder probe, pause segments, hotkeys, history, settings.
    Exit test: record on the owner's PC (i5 4th-gen, 8 GB) — 1080p30,
@@ -44,13 +71,13 @@
    (Click highlight and zoom in/out were pulled forward into Stage 1 at the
    owner's request: transparent click-through overlay + low-level mouse hook
    for left/right click rings, and segment-based zoom centered on the mouse
-   with optional follow re-centering. Smooth animated zoom needs Stage 3.)
-3. **Stage 3:** Windows Graphics Capture / Desktop Duplication engine,
+   with optional follow re-centering. Smooth zoom: v0.6.0.)
+3. **Stage 3 (capture part done in v0.6.0):** Windows Graphics Capture / Desktop Duplication engine,
    zero-copy path to hardware encoders, H.265/AV1 where supported,
    long-recording stability (disk-space guard, segment auto-split option).
 4. **Stage 4:** polished UI, Inno Setup installer (script included),
    SignPath free signing, auto-update check (opt-in, no tracking).
-5. **Stage 5:** basic editor on the same FFmpeg core — trim/cut (stream copy
+5. **Stage 5 (done in v0.6.0):** basic editor on the same FFmpeg core — trim/cut (stream copy
    where possible), merge, extract audio, resize/re-encode export.
 
 ## Performance defaults
