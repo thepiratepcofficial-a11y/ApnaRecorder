@@ -20,7 +20,7 @@ public static class SystemCheck
     {
         public string ToText()
         {
-            var sb = new StringBuilder("ApnaRecorder " + Application.ProductVersion + " - PC check\r\n" + Headline + "\r\n\r\n");
+            var sb = new StringBuilder("ApnaRecorder " + MainForm.Version + " - PC check\r\n" + Headline + "\r\n\r\n");
             foreach (var line in Lines) sb.Append($"[{line.State}] {line.Name}: {line.Text}\r\n");
             return sb.ToString();
         }
