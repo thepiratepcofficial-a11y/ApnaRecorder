@@ -1,0 +1,29 @@
+avutil/time: use the high-resolution Windows timer in av_usleep.
+
+diff --git a/libavutil/time.c b/libavutil/time.c
+index e34f2a3..f6ed25c 100644
+--- a/libavutil/time.c
++++ b/libavutil/time.c
+@@ -92,6 +92,22 @@ int av_gettime_relative_is_monotonic(void)
+ 
+ int av_usleep(unsigned usec)
+ {
++#ifdef _WIN32
++    /* Normal Windows sleeps are rounded to the ~15.6 ms system tick, which makes
++     * screen capture frames arrive unevenly. Use the high-resolution timer
++     * (Windows 10 1803+) and fall through to the normal sleep if missing. */
++    HANDLE timer = CreateWaitableTimerExW(NULL, NULL, 0x00000002, TIMER_ALL_ACCESS);
++    if (timer) {
++        LARGE_INTEGER due;
++        BOOL ok;
++        due.QuadPart = -(LONGLONG)usec * 10;
++        ok = SetWaitableTimer(timer, &due, 0, NULL, NULL, FALSE) &&
++             WaitForSingleObject(timer, INFINITE) == WAIT_OBJECT_0;
++        CloseHandle(timer);
++        if (ok)
++            return 0;
++    }
++#endif
+ #if HAVE_NANOSLEEP
+     struct timespec ts = { usec / 1000000, usec % 1000000 * 1000 };
+     while (nanosleep(&ts, &ts) < 0 && errno == EINTR);
