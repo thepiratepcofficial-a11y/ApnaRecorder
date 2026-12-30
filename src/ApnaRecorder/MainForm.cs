@@ -75,7 +75,13 @@ public sealed class MainForm : Form
     private bool _busy; // starting or stopping: ignore further hotkeys
     private OverlayBar? _bar;
     private NotifyIcon? _tray;
-    private List<string> _webcams = new();
+    private List<CameraDevice> _webcams = new();
+    private bool _wantWebcam; // the user's last choice, kept while no camera is connected
+    private bool _pauseBusy, _cameraProblemShown;
+    private CameraPreviewForm? _cameraPreview;
+
+    /// <summary>Version from ApnaRecorder.csproj, e.g. 0.6.1.</summary>
+    public static readonly string Version = Application.ProductVersion.Split('+')[0];
     private DateTime _lastZoomRecenterUtc = DateTime.MinValue;
     private readonly System.Windows.Forms.Timer _deviceTimer = new() { Interval = 1200 }; // waits until Windows has finished connecting a device
     private readonly System.Windows.Forms.Timer _uiTimer = new() { Interval = 200 }; // smooth level animation
@@ -85,7 +91,7 @@ public sealed class MainForm : Form
 
     public MainForm()
     {
-        Text = "ApnaRecorder - free HD screen recorder";
+        Text = $"ApnaRecorder {Version} - free HD screen recorder";
         ClientSize = new Size(760, 1000);
         MinimumSize = new Size(720, 560);
         AutoScroll = true;
@@ -145,7 +151,7 @@ public sealed class MainForm : Form
         _history.DoubleClick += (_, _) => OpenSelectedRecording();
         _testMic.Click += async (_, _) => await TestMicrophoneAsync();
         _testSpeaker.Click += (_, _) => TestSpeaker();
-        _testWebcam.Click += async (_, _) => await TestWebcamAsync();
+        _testWebcam.Click += (_, _) => TestWebcam();
         _checkPc.Click += async (_, _) => await CheckMyPcAsync();
         _zoomPreview.Click += (_, _) =>
         {
@@ -175,7 +181,7 @@ public sealed class MainForm : Form
         };
         var headerTitle = new Label
         {
-            Text = "●  ApnaRecorder",
+            Text = "●  ApnaRecorder " + Version,
             Font = new Font("Segoe UI", 16, FontStyle.Bold),
             ForeColor = Color.White, AutoSize = true, Location = new Point(14, 6)
         };
@@ -355,7 +361,7 @@ public sealed class MainForm : Form
             var mic = _mics.Count > 0 ? null : DeviceHelp.Microphone();
             var cam = _webcams.Count > 0 ? null : DeviceHelp.Webcam();
             var text = "Microphone: " + (mic?.Text ?? string.Join(", ", _mics.Select(m => m.Name))) +
-                       "\n\nWebcam: " + (cam?.Text ?? string.Join(", ", _webcams));
+                       "\n\nWebcam: " + (cam?.Text ?? string.Join(", ", _webcams.Select(c => c.Name)));
             var page = mic?.SettingsPage ?? cam?.SettingsPage;
             _status.Text = "Device check done.";
             if (page == null)
@@ -442,22 +448,24 @@ public sealed class MainForm : Form
     {
         if (_ffmpegPath == null) return;
         var chosen = _webcamDevice.SelectedItem as string;
-        _webcams = await Ffmpeg.ListWebcamsAsync(_ffmpegPath);
+        _webcams = await Cameras.ListAsync(_ffmpegPath);
         _webcamDevice.Items.Clear();
         if (_webcams.Count == 0)
         {
             _webcamDevice.Items.Add("(No webcam found - press Detect devices)");
+            if (_webcamOn.Enabled) _wantWebcam = _webcamOn.Checked;
             _webcamOn.Checked = false;
             _webcamOn.Enabled = false;
             _testWebcam.Enabled = false;
         }
         else
         {
-            foreach (var cam in _webcams) _webcamDevice.Items.Add(cam);
+            foreach (var cam in _webcams) _webcamDevice.Items.Add(cam.Name);
+            if (!_webcamOn.Enabled) _webcamOn.Checked = _wantWebcam;
             _webcamOn.Enabled = true;
             _testWebcam.Enabled = true;
         }
-        _webcamDevice.SelectedIndex = Math.Max(0, _webcams.IndexOf(chosen ?? ""));
+        _webcamDevice.SelectedIndex = Math.Max(0, _webcams.FindIndex(c => c.Name == chosen));
     }
 
     /// <param name="anyMonitor">For the PC check: use the chosen monitor even if "area" or "window" is selected.</param>
@@ -484,7 +492,7 @@ public sealed class MainForm : Form
             SystemDeviceId = _systemDevice.SelectedIndex > 0 ? _speakers[_systemDevice.SelectedIndex - 1].Id : null,
             SystemVolume = _systemVolume.Value / 100.0,
             WebcamEnabled = _webcamOn.Checked && _webcams.Count > 0,
-            WebcamDeviceName = _webcams.Count > 0 && _webcamDevice.SelectedIndex >= 0
+            Webcam = _webcams.Count > 0 && _webcamDevice.SelectedIndex >= 0
                 ? _webcams[_webcamDevice.SelectedIndex] : null,
             OutputFolder = _outputFolder.Text.Trim(),
             Encoder = _encoder,
@@ -544,7 +552,10 @@ public sealed class MainForm : Form
             var settings = BuildSettings();
             SaveSettings(settings);
             _start.Enabled = false;
-            _status.Text = "Starting... (the first start checks the best capture method)";
+            _cameraProblemShown = false;
+            _cameraPreview?.Close(); // the camera can only be used once at a time
+            _status.Text = settings.WebcamEnabled ? "Starting the webcam and the recording..."
+                : "Starting... (the first start checks the best capture method)";
             _engine = new RecorderEngine(_ffmpegPath);
             await _engine.StartAsync(settings);
             _encoder = settings.Encoder;
@@ -565,11 +576,12 @@ public sealed class MainForm : Form
             _status.Text = $"Recording {videoW}x{videoH}, {settings.Fps} fps, ~{kbps / 1000.0:0.0} Mbps - {_engine.CaptureMethodName}. " +
                            (_engine.Warning ?? "Ctrl+Shift+P pause, Ctrl+Shift+Z zoom, Ctrl+Shift+S stop.");
             _uiTimer.Start();
-            ShowOverlayBar(settings.WebcamEnabled);
+            ShowOverlayBar(settings);
             if (_tray != null)
             {
                 _tray.Text = "ApnaRecorder - recording";
-                _tray.ShowBalloonTip(2000, "ApnaRecorder", "Recording started. Use the side bar or tray icon to pause/stop.", ToolTipIcon.Info);
+                if (_engine.Warning is { } warning) Notify(warning);
+                else _tray.ShowBalloonTip(2000, "ApnaRecorder", "Recording started. Use the side bar or tray icon to pause/stop.", ToolTipIcon.Info);
             }
             if (_minimizeOnStart.Checked)
                 WindowState = FormWindowState.Minimized;
@@ -590,7 +602,9 @@ public sealed class MainForm : Form
 
     private async Task PauseOrResumeAsync()
     {
-        if (_engine is not { IsRecording: true }) return;
+        if (_engine is not { IsRecording: true } || _pauseBusy || _busy) return;
+        _pauseBusy = true;
+        _bar?.SetTimer(_engine.Elapsed, !_engine.IsPaused); // show it at once, saving the part takes a moment
         try
         {
             if (_engine.IsPaused)
@@ -608,10 +622,8 @@ public sealed class MainForm : Form
                 _status.Text = "Paused. The paused time will not be in the video.";
             }
         }
-        catch (Exception ex)
-        {
-            MessageBox.Show(this, ex.Message, "ApnaRecorder", MessageBoxButtons.OK, MessageBoxIcon.Warning);
-        }
+        catch (Exception ex) { Notify(ex.Message); }
+        finally { _pauseBusy = false; }
     }
 
     private async Task StopRecordingAsync()
@@ -649,6 +661,7 @@ public sealed class MainForm : Form
             _engine?.Dispose();
             _engine = null;
             _start.Enabled = _ffmpegPath != null;
+            DevicesChanged(); // anything connected during the recording
             _stop.Enabled = false;
             _pause.Enabled = false;
             _pause.Text = "⏸ Pause";
@@ -669,7 +682,8 @@ public sealed class MainForm : Form
 
     private void ToggleZoom()
     {
-        if (_engine is not { IsRecording: true } || _engine.IsPaused || _busy) return;
+        if (_engine is not { IsRecording: true } || _busy) return;
+        if (_engine.IsPaused) { Notify("Press Resume first, then zoom."); return; }
         try
         {
             _engine.ToggleZoom(Cursor.Position);
@@ -680,21 +694,30 @@ public sealed class MainForm : Form
                 : "Zoomed out to the full area.";
             _lastZoomRecenterUtc = DateTime.UtcNow;
         }
-        catch (Exception ex)
-        {
-            MessageBox.Show(this, ex.Message, "ApnaRecorder", MessageBoxButtons.OK, MessageBoxIcon.Warning);
-        }
+        catch (Exception ex) { Notify(ex.Message); }
+    }
+
+    /// <summary>
+    /// A message during recording. The main window is usually minimized then, and a message box
+    /// belonging to it would block the panel without being seen.
+    /// </summary>
+    private void Notify(string text)
+    {
+        _status.Text = text;
+        _tray?.ShowBalloonTip(6000, "ApnaRecorder", text, ToolTipIcon.Warning);
     }
 
     private void ToggleDrawing()
     {
-        if (_drawing != null) { _drawing.Close(); _bar?.SetDraw(false); return; }
+        if (_drawing != null) { _drawing.Close(); return; }
         _drawing = new DrawOverlay();
         _drawing.FormClosing += (_, _) => { if (_bar != null) _bar.Owner = null; }; // or the bar would close too
-        _drawing.FormClosed += (_, _) => _drawing = null;
+        _drawing.FormClosed += (_, _) => { _drawing = null; _bar?.SetDraw(false); }; // also when closed with Exit or Esc
         _drawing.Show();
         _bar?.SetDraw(true);
-        if (_bar != null) _bar.Owner = _drawing; // keeps Pause and Stop clickable above the drawing
+        if (_bar == null) return;
+        _bar.Owner = _drawing; // keeps Pause and Stop clickable above the drawing
+        _bar.Raise();
     }
 
     /// <summary>Turns the Windows "Application Control policy has blocked this file"
@@ -717,7 +740,8 @@ public sealed class MainForm : Form
         var t = _engine.Elapsed;
         _timer.Text = $"{(int)t.TotalHours:00}:{t.Minutes:00}:{t.Seconds:00}";
         _timer.ForeColor = _engine.IsPaused ? Color.Gray : Color.Red;
-        _bar?.SetTimer(t, _engine.IsPaused);
+        if (!_pauseBusy) _bar?.SetTimer(t, _engine.IsPaused);
+        ShowCameraState(_engine);
         _bar?.SetLevels(_engine.MicLevel, _engine.SystemLevel);
         _bar?.SetSlow(_engine.IsFallingBehind);
         if (_tray != null && _engine.IsRecording)
@@ -834,7 +858,7 @@ public sealed class MainForm : Form
                 ZoomIndex = _zoomFactor.SelectedIndex,
                 Mic = _micOn.Checked || !_micOn.Enabled, // no device now is not the user's choice
                 SystemAudio = _systemOn.Checked || !_systemOn.Enabled,
-                Webcam = _webcamOn.Checked,
+                Webcam = _webcamOn.Enabled ? _webcamOn.Checked : _wantWebcam,
                 MinimizeOnStart = _minimizeOnStart.Checked,
                 ZoomFollow = _zoomFollow.Checked,
                 PreferredMethod = _preferredMethod
@@ -860,7 +884,7 @@ public sealed class MainForm : Form
             _zoomFactor.SelectedIndex = Math.Clamp(saved.ZoomIndex, 0, _zoomFactor.Items.Count - 1);
             if (_micOn.Enabled) _micOn.Checked = saved.Mic;
             if (_systemOn.Enabled) _systemOn.Checked = saved.SystemAudio;
-            _webcamOn.Checked = saved.Webcam;
+            _webcamOn.Checked = _wantWebcam = saved.Webcam;
             _minimizeOnStart.Checked = saved.MinimizeOnStart;
             _zoomFollow.Checked = saved.ZoomFollow;
             _preferredMethod = saved.PreferredMethod;
@@ -909,11 +933,12 @@ public sealed class MainForm : Form
         };
     }
 
-    private void ShowOverlayBar(bool webcamOn)
+    private void ShowOverlayBar(RecordingSettings settings)
     {
         _bar?.Close();
         _bar = new OverlayBar();
-        _bar.SetCam(webcamOn);
+        _bar.PlaceOn(settings.Kind is CaptureKind.Monitor or CaptureKind.Region
+            ? Screen.FromRectangle(settings.Area) : Screen.PrimaryScreen!);
         _bar.PauseClicked += async () => await PauseOrResumeAsync();
         _bar.ZoomClicked += ToggleZoom;
         _bar.StopClicked += async () => await StopRecordingAsync();
@@ -924,16 +949,34 @@ public sealed class MainForm : Form
 
     private async Task ToggleWebcamAsync()
     {
-        if (_engine is not { IsRecording: true } || _engine.IsPaused) return;
+        if (_engine is not { IsRecording: true } engine || _busy) return;
+        if (engine.IsPaused) { Notify("Press Resume first, then switch the webcam."); return; }
+        _cameraProblemShown = false;
         try
         {
-            await _engine.ToggleWebcamAsync();
-            _bar?.SetCam(_engine.IsWebcamOn);
-            _status.Text = _engine.IsWebcamOn ? "Webcam picture-in-picture ON." : "Webcam OFF.";
+            var switching = engine.ToggleWebcamAsync();
+            ShowCameraState(engine); // "Wait..." at once
+            await switching;
+            _status.Text = engine.IsWebcamOn ? "Webcam picture-in-picture ON." : "Webcam OFF.";
         }
-        catch (Exception ex)
+        catch (Exception ex) { Notify(ex.Message); }
+        ShowCameraState(engine);
+    }
+
+    private void ShowCameraState(RecorderEngine engine)
+    {
+        _bar?.SetCam(engine.WebcamState switch
         {
-            MessageBox.Show(this, ex.Message, "ApnaRecorder", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            CameraState.Running => OverlayBar.Cam.On,
+            CameraState.Starting => OverlayBar.Cam.Starting,
+            CameraState.Failed => OverlayBar.Cam.Failed,
+            _ => OverlayBar.Cam.Off
+        });
+        if (engine.WebcamState == CameraState.Running) { _cameraProblemShown = false; engine.CameraWorks(); }
+        else if (engine.WebcamState == CameraState.Failed && !_cameraProblemShown)
+        {
+            _cameraProblemShown = true;
+            if (engine.Warning == null) Notify("The webcam stopped. The recording continues without it.");
         }
     }
 
@@ -978,18 +1021,19 @@ public sealed class MainForm : Form
         {
             float peak = 0;
             var deviceId = _micDevice.SelectedIndex > 0 ? _mics[_micDevice.SelectedIndex - 1].Id : null;
-            using var capture = new WasapiCapture(AudioDevices.Resolve(deviceId, DataFlow.Capture));
-            capture.DataAvailable += (_, e) =>
+            // Same way as in a real recording, so "test OK" means it also records.
+            var file = Path.Combine(Path.GetTempPath(), $"apna-mic-{Guid.NewGuid():N}.wav");
+            try
             {
-                for (int i = 0; i + 3 < e.BytesRecorded; i += 4)
+                using var recorder = AudioTrackRecorder.StartMicrophone(deviceId, file);
+                for (int i = 0; i < 60; i++)
                 {
-                    float sample = Math.Abs(BitConverter.ToSingle(e.Buffer, i));
-                    if (sample > peak) peak = sample;
+                    await Task.Delay(50);
+                    peak = Math.Max(peak, recorder.PeakLevel);
                 }
-            };
-            capture.StartRecording();
-            await Task.Delay(3000);
-            capture.StopRecording();
+                recorder.Stop(TimeSpan.FromSeconds(3));
+            }
+            finally { try { File.Delete(file); } catch { /* temp file */ } }
             int percent = (int)Math.Clamp(peak * 100, 0, 100);
             _status.Text = percent > 2
                 ? $"Mic test OK - your voice level reached {percent}%. Mic is working."
@@ -1036,28 +1080,15 @@ public sealed class MainForm : Form
         }
     }
 
-    private async Task TestWebcamAsync()
+    /// <summary>Opens a window with the live camera picture.</summary>
+    private void TestWebcam()
     {
-        if (_ffmpegPath == null || _webcams.Count == 0)
-        {
-            _status.Text = "No webcam detected.";
-            return;
-        }
-        _testWebcam.Enabled = false;
-        _status.Text = "Webcam test: checking camera (2 seconds)...";
-        try
-        {
-            var name = _webcams[Math.Max(0, _webcamDevice.SelectedIndex)];
-            var (options, output) = await Ffmpeg.FindWebcamOptionsAsync(_ffmpegPath, name);
-            _status.Text = options != null
-                ? $"Webcam test OK - '{name}' is working. Tick the webcam box to show it in recordings."
-                : "Webcam test failed. Camera may be busy in another app. " + output.Trim();
-        }
-        catch (Exception ex)
-        {
-            _status.Text = "Webcam test failed: " + ex.Message;
-        }
-        finally { _testWebcam.Enabled = true; }
+        if (_ffmpegPath == null || _webcams.Count == 0) { _status.Text = "No webcam was found. Press Detect devices."; return; }
+        if (_engine != null) { _status.Text = "The webcam is used by the recording. Test it before or after recording."; return; }
+        _cameraPreview?.Close();
+        _cameraPreview = new CameraPreviewForm(_ffmpegPath, _webcams[Math.Max(0, _webcamDevice.SelectedIndex)]);
+        _cameraPreview.FormClosed += (sender, _) => { if (_cameraPreview == sender) _cameraPreview = null; };
+        _cameraPreview.Show(this);
     }
 
     private void OnFormClosing(object? sender, FormClosingEventArgs e)
