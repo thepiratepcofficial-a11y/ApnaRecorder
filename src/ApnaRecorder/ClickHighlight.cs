@@ -64,7 +64,8 @@ public sealed class ClickHighlightOverlay : Form
         {
             var cutoff = DateTime.UtcNow.AddMilliseconds(-550);
             _ripples.RemoveAll(r => r.StartedUtc < cutoff);
-            Invalidate();
+            foreach (var r in _ripples)
+                Invalidate(new Rectangle(r.Center.X - 24, r.Center.Y - 24, 48, 48));
             if (_ripples.Count == 0) _timer.Stop();
         };
     }
@@ -124,7 +125,7 @@ public sealed class ClickHighlightOverlay : Form
                 {
                     _ripples.Add(new Ripple(center, color, DateTime.UtcNow));
                     _timer.Start();
-                    Invalidate();
+                    Invalidate(new Rectangle(center.X - 24, center.Y - 24, 48, 48));
                 });
             }
         }
