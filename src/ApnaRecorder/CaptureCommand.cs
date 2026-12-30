@@ -62,31 +62,35 @@ public static class CaptureCommand
         string pix = Ffmpeg.InputPixelFormat(s.Encoder!);
         var sb = new StringBuilder("-hide_banner -loglevel error -nostats -progress pipe:1 -y ");
         bool webcam = s.WebcamEnabled && s.WebcamPipeName != null;
-        // With a webcam the clock is read inside the capture source: FFmpeg opens the camera pipe after
-        // the screen, so further down the first picture would already be old. GDI has no such place.
-        bool clockInSource = webcam && method != CaptureMethod.Gdi;
-        AppendScreenInput(sb, s, method, w, h, clockInSource ? "," + FirstFrameClock : "");
-
-        string cpuConvert = $"scale={w}:{h}:flags=bilinear:out_color_matrix=bt709:out_range=tv,format={pix},{CpuColour}";
         string gpuConvert = $"scale_d3d11=width={w}:height={h}:format=nv12";
-        string chain = (clockInSource ? "" : FirstFrameClock + ",") + method switch
+        string cpuConvert = $"scale={w}:{h}:flags=bilinear:out_color_matrix=bt709:out_range=tv,format={pix},{CpuColour}";
+        // Steps that hold pictures of the graphics card, and the steps after them.
+        var (onGpu, after) = method switch
         {
-            CaptureMethod.GpuDirect => $"{gpuConvert},{GpuColour}",
-            CaptureMethod.GpuCopy => $"{gpuConvert},hwdownload,format=nv12,{GpuColour},format={pix}",
+            CaptureMethod.GpuDirect => ("", $"{gpuConvert},{GpuColour}"),
+            CaptureMethod.GpuCopy => ($"{gpuConvert},hwdownload,format=nv12,", $"{GpuColour},format={pix}"),
             // Windows delivers frames at the monitor rate; keep only the ones we need before converting.
-            CaptureMethod.WgcCopy => $"fps={s.Fps},{gpuConvert},hwdownload,format=nv12,{GpuColour},format={pix}",
-            CaptureMethod.CpuConvert => $"hwdownload,format=bgra,{cpuConvert}",
-            _ => cpuConvert
+            CaptureMethod.WgcCopy => ($"fps={s.Fps},{gpuConvert},hwdownload,format=nv12,", $"{GpuColour},format={pix}"),
+            CaptureMethod.CpuConvert => ("hwdownload,format=bgra,", cpuConvert),
+            _ => ("", cpuConvert)
         };
+        // With a webcam the screen pictures wait a moment for the camera. The capture owns only 8 pictures
+        // on the graphics card and stops when all are waiting, so there they are copied to normal memory
+        // at once, inside the capture source. The clock is read there too: FFmpeg opens the camera pipe
+        // after the screen, so further down the first picture would already be old. GDI is normal memory anyway.
+        // Also without a pipe name: the tests that choose the capture method must run the same command.
+        bool inSource = s.WebcamEnabled && method != CaptureMethod.Gdi;
+        AppendScreenInput(sb, s, method, w, h, inSource ? $",{FirstFrameClock},{onGpu}".TrimEnd(',') : "");
+        string chain = inSource ? after : $"{FirstFrameClock},{onGpu}{after}";
 
         if (webcam)
         {
-            var cam = WebcamBox(w, h);
+            var cam = WebcamBox(s);
             sb.Append($"-probesize 32 -analyzeduration 0 -f rawvideo -pixel_format bgra -video_size {cam.Width}x{cam.Height} " +
-                      $"-framerate {CameraPipe.Fps} -i \\\\.\\pipe\\{s.WebcamPipeName} ");
+                      $"-framerate {CameraPipe.Rate(s.Fps)} -i \\\\.\\pipe\\{s.WebcamPipeName} ");
             sb.Append($"-filter_complex \"[0:v]{chain}[bg];" +
                       $"[1:v]setsar=1,format=yuva420p[cam];" +
-                      $"[bg][cam]overlay={cam.X}:{cam.Y}:format=yuv420:eof_action=pass,format={pix}[v]\" -map \"[v]\" ");
+                      $"[bg][cam]overlay={cam.X}:{cam.Y}:format=yuv420:eof_action=repeat,format={pix}[v]\" -map \"[v]\" ");
         }
         else
         {
@@ -176,10 +180,11 @@ public static class CaptureCommand
         return (Even(w), Even(h));
     }
 
-    /// <summary>Webcam picture position inside the video: bottom right corner.</summary>
-    public static Rectangle WebcamBox(int w, int h)
+    /// <summary>Webcam picture position inside the video: bottom right corner. Small = a tenth of the width, medium = a seventh.</summary>
+    public static Rectangle WebcamBox(RecordingSettings s)
     {
-        int camW = Math.Min(Even(Math.Clamp(w / 5, 240, 480)), Even(w));
+        var (w, h) = TargetSize(s);
+        int camW = Math.Min(Even(s.WebcamMedium ? Math.Clamp(w / 7, 200, 540) : Math.Clamp(w / 10, 144, 384)), Even(w));
         int camH = Math.Min(Even(camW * 9 / 16), Even(h));
         return new Rectangle(Even(Math.Max(0, w - camW - 16)), Even(Math.Max(0, h - camH - 16)), camW, camH);
     }
