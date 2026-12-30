@@ -1,0 +1,67 @@
+ddagrab, gfxcapture: option "adapter" chooses the graphics card.
+
+Laptops often have two graphics cards. A screen can only be captured quickly by the card it
+is connected to, and Windows may give FFmpeg the other one by default.
+
+--- a/libavfilter/vsrc_ddagrab.c
++++ b/libavfilter/vsrc_ddagrab.c
+@@ -94,6 +94,7 @@
+     ID3D11BlendState *blend_state_xor;
+ 
+     int        output_idx;
++    int        adapter;
+     int        draw_mouse;
+     AVRational framerate;
+     int        width;
+@@ -109,6 +110,7 @@
+ #define OFFSET(x) offsetof(DdagrabContext, x)
+ #define FLAGS AV_OPT_FLAG_VIDEO_PARAM|AV_OPT_FLAG_FILTERING_PARAM
+ static const AVOption ddagrab_options[] = {
++    { "adapter",    "number of the graphics card the output belongs to (-1 = Windows default)", OFFSET(adapter), AV_OPT_TYPE_INT, { .i64 = -1 }, -1, INT_MAX, FLAGS },
+     { "output_idx", "dda output index to capture", OFFSET(output_idx), AV_OPT_TYPE_INT,        { .i64 = 0    },       0, INT_MAX, FLAGS },
+     { "draw_mouse", "draw the mouse pointer",      OFFSET(draw_mouse), AV_OPT_TYPE_BOOL,       { .i64 = 1    },       0,       1, FLAGS },
+     { "framerate",  "set video frame rate",        OFFSET(framerate),  AV_OPT_TYPE_VIDEO_RATE, { .str = "30" },       0, INT_MAX, FLAGS },
+@@ -875,7 +877,9 @@
+ 
+         av_log(avctx, AV_LOG_VERBOSE, "Using provided hw_device_ctx\n");
+     } else {
+-        ret = av_hwdevice_ctx_create(&dda->device_ref, AV_HWDEVICE_TYPE_D3D11VA, NULL, NULL, 0);
++        char adapter[16];
++        snprintf(adapter, sizeof(adapter), "%d", dda->adapter);
++        ret = av_hwdevice_ctx_create(&dda->device_ref, AV_HWDEVICE_TYPE_D3D11VA, dda->adapter >= 0 ? adapter : NULL, NULL, 0);
+         if (ret < 0) {
+             av_log(avctx, AV_LOG_ERROR, "Failed to create D3D11VA device.\n");
+             return ret;
+--- a/libavfilter/vsrc_gfxcapture.c
++++ b/libavfilter/vsrc_gfxcapture.c
+@@ -37,6 +37,7 @@
+                                                               OFFSET(window_exe),     AV_OPT_TYPE_STRING,     { .str = NULL },   0, INT_MAX,    FLAGS },
+     { "monitor_idx",     "index of the monitor to capture",   OFFSET(monitor_idx),    AV_OPT_TYPE_INT,        { .i64 = GFX_MONITOR_IDX_DEFAULT }, GFX_MONITOR_IDX_DEFAULT, INT_MAX, FLAGS, .unit = "monitor_idx" },
+     { "window",          "derive from selected window",       0,                      AV_OPT_TYPE_CONST,      { .i64 = GFX_MONITOR_IDX_WINDOW }, 0, 0, FLAGS, .unit = "monitor_idx" },
++    { "adapter",         "number of the graphics card to use (-1 = Windows default)", OFFSET(adapter), AV_OPT_TYPE_INT, { .i64 = -1 },   -1, INT_MAX,    FLAGS },
+     { "capture_cursor",  "capture mouse cursor",              OFFSET(capture_cursor), AV_OPT_TYPE_BOOL,       { .i64 = 1 },      0, 1,          FLAGS },
+     { "capture_border",  "capture full window border",        OFFSET(capture_border), AV_OPT_TYPE_BOOL,       { .i64 = 0 },      0, 1,          FLAGS },
+     { "display_border",  "display yellow border around captured window",
+--- a/libavfilter/vsrc_gfxcapture.h
++++ b/libavfilter/vsrc_gfxcapture.h
+@@ -58,6 +58,7 @@
+     uint64_t user_hmonitor;
+ 
+     int capture_cursor;
++    int adapter;
+     int capture_border;
+     int display_border;
+     AVRational frame_rate;
+--- a/libavfilter/vsrc_gfxcapture_winrt.cpp
++++ b/libavfilter/vsrc_gfxcapture_winrt.cpp
+@@ -1219,7 +1219,9 @@
+ 
+         av_log(avctx, AV_LOG_VERBOSE, "Using provided hw_device_ctx\n");
+     } else {
+-        ret = av_hwdevice_ctx_create(&ctx->device_ref, AV_HWDEVICE_TYPE_D3D11VA, NULL, NULL, 0);
++        char adapter[16];
++        snprintf(adapter, sizeof(adapter), "%d", cctx->adapter);
++        ret = av_hwdevice_ctx_create(&ctx->device_ref, AV_HWDEVICE_TYPE_D3D11VA, cctx->adapter >= 0 ? adapter : NULL, NULL, 0);
+         if (ret < 0) {
+             av_log(avctx, AV_LOG_ERROR, "Failed to create D3D11VA device.\n");
+             return ret;
