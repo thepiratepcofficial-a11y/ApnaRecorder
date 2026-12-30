@@ -99,6 +99,16 @@ public abstract class FloatingPanel : Form
         Fit(screen);
     }
 
+    /// <summary>The user put the panel somewhere else.</summary>
+    public event Action<Point>? MovedByUser;
+
+    public void MoveTo(Point place)
+    {
+        _movedByUser = true;
+        Location = place;
+        Fit(Screen.FromPoint(new Point(place.X + Width / 2, place.Y + Height / 2)));
+    }
+
     private void Fit(Screen screen)
     {
         var (bounds, scale) = Layout100(screen.WorkingArea, ScaleOf(screen), DesignSize,
@@ -220,6 +230,7 @@ public abstract class FloatingPanel : Form
         _dragging = false;
         _movedByUser = true;
         FitAgain(); // back inside the screen, and right size if it is another monitor
+        MovedByUser?.Invoke(Location);
     }
 
     protected override void OnMouseLeave(EventArgs e)
