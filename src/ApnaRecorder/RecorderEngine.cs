@@ -46,6 +46,9 @@ public sealed class RecorderEngine : IDisposable
     public bool IsZoomed { get; private set; }
     public bool IsWebcamOn { get; private set; }
     private bool _useDesktopDuplication;
+    private bool _useGpuQsvChain;
+    public string CaptureMethod => _useGpuQsvChain ? "GPU (Desktop Duplication + Quick Sync)"
+        : _useDesktopDuplication ? "GPU capture + CPU scale" : "GDI capture";
     public float MicLevel => _mic?.PeakLevel ?? 0;
     public float SystemLevel => _system?.PeakLevel ?? 0;
     public TimeSpan Elapsed => _elapsedBeforeCurrentSegment +
@@ -64,6 +67,11 @@ public sealed class RecorderEngine : IDisposable
 
         _useDesktopDuplication = settings.Kind is CaptureKind.Monitor or CaptureKind.Region
             && await Ffmpeg.ProbeDesktopDuplicationAsync(_ffmpegPath);
+        _useGpuQsvChain = _useDesktopDuplication
+            && settings.Kind == CaptureKind.Monitor
+            && settings.Encoder == "h264_qsv"
+            && !settings.WebcamEnabled
+            && await Ffmpeg.ProbeGpuQsvChainAsync(_ffmpegPath);
 
         Directory.CreateDirectory(settings.OutputFolder);
         _sessionFolder = Path.Combine(settings.OutputFolder, ".apna-temp",
@@ -251,7 +259,7 @@ public sealed class RecorderEngine : IDisposable
         };
         _segmentVideoStartedUtc = DateTime.UtcNow;
         _videoProcess.Start();
-        try { _videoProcess.PriorityClass = ProcessPriorityClass.BelowNormal; } catch { /* keep default */ }
+        try { _videoProcess.PriorityClass = ProcessPriorityClass.Normal; } catch { /* keep default */ }
         _videoProcess.BeginErrorReadLine();
         _videoProcess.BeginOutputReadLine();
 
@@ -330,6 +338,8 @@ public sealed class RecorderEngine : IDisposable
     {
         var sb = new StringBuilder();
         sb.Append("-hide_banner -loglevel error -y ");
+        bool gpuChain = _useGpuQsvChain && s.Kind == CaptureKind.Monitor && !s.WebcamEnabled;
+        if (gpuChain) sb.Append("-init_hw_device qsv=qs ");
 
         // Fast path: Desktop Duplication (GPU) - smooth mouse, low CPU.
         // Fallback: GDI capture for windows / all-monitors / old PCs.
@@ -370,8 +380,10 @@ public sealed class RecorderEngine : IDisposable
         }
 
         var (targetW, targetH) = TargetSize(s);
-        string screenChain = (dda ? "hwdownload,format=bgra," + crop : "") +
-                             $"scale={targetW}:{targetH}:flags=bilinear,format=yuv420p";
+        string screenChain = gpuChain
+            ? $"hwmap=derive_device=qsv,scale_qsv=w={targetW}:h={targetH}:format=nv12"
+            : (dda ? "hwdownload,format=bgra," + crop : "") +
+              $"scale={targetW}:{targetH}:flags=bilinear,format=yuv420p";
         if (s.WebcamEnabled && !string.IsNullOrEmpty(s.WebcamDeviceName))
         {
             // Webcam picture-in-picture, bottom-right corner of the same video.
