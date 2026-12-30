@@ -55,7 +55,7 @@ public static class DeviceHelp
               "try another USB port and check that Device Manager lists it under Cameras.", null);
 
     /// <summary>Privacy switches: for the whole PC, for this user, and for normal desktop programs.</summary>
-    private static bool IsBlocked(string capability)
+    public static bool IsBlocked(string capability)
     {
         const string store = @"SOFTWARE\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\";
         return Denied(Registry.LocalMachine, store + capability)
