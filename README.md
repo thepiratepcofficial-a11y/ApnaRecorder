@@ -1,5 +1,7 @@
 # ApnaRecorder — free HD screen recorder for Windows
 
+Current version: **0.6.1**
+
 A professional, lightweight screen recorder for Windows 10/11 that is
 **completely free and open source**: no licence key, no subscription, no
 watermark, no ads, no tracking, no registration. Record tutorials, classes,
@@ -48,6 +50,8 @@ not built yet.
 | H.265 / AV1 options where hardware supports them | Roadmap — Stage 3 |
 | Installer (Inno Setup script included) | v0.5.0 |
 | Free code signing | Prepared, see [docs/CODE-SIGNING.md](docs/CODE-SIGNING.md) |
+| Webcam picture-in-picture for any camera (its real formats, DirectShow and Media Foundation), live preview; a camera problem never stops the recording | v0.6.1 |
+| Side panel and drawing palette react to every single click and fit every screen and scaling | v0.6.1 |
 | Built-in basic editor: trim, remove parts, merge, extract audio, change size/quality, export MP4 | v0.6.0 |
 | Keyboard keystroke display | Considered only as an opt-in tutorial aid; passwords/sensitive input are never recorded |
 
