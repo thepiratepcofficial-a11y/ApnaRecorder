@@ -41,6 +41,7 @@ public sealed class MainForm : Form
     private readonly Button _testMic = new() { Text = "🎙 Test mic", Width = 90 };
     private readonly Button _testSpeaker = new() { Text = "🔊 Test speaker", Width = 110 };
     private readonly Button _testWebcam = new() { Text = "📷 Test webcam", Width = 110 };
+    private readonly Button _checkPc = new() { Text = "🖥 Check my PC", Width = 120 };
     private readonly CheckBox _minimizeOnStart = new() { Text = "🗕 Minimize window when recording starts", Checked = true, AutoSize = true };
 
     private readonly TextBox _outputFolder = new() { Width = 440 };
@@ -128,6 +129,7 @@ public sealed class MainForm : Form
         _testMic.Click += async (_, _) => await TestMicrophoneAsync();
         _testSpeaker.Click += (_, _) => TestSpeaker();
         _testWebcam.Click += async (_, _) => await TestWebcamAsync();
+        _checkPc.Click += async (_, _) => await CheckMyPcAsync();
         _zoomPreview.Click += (_, _) =>
         {
             double factor = _zoomFactor.SelectedIndex switch { 0 => 1.5, 2 => 3.0, _ => 2.0 };
@@ -214,7 +216,7 @@ public sealed class MainForm : Form
         Heading("🎙  Audio");
         Row(_micOn, _micDevice, _micVolume);
         Row(_systemOn, _systemDevice, _systemVolume);
-        Row(_testMic, _testSpeaker);
+        Row(_testMic, _testSpeaker, _checkPc);
 
         Heading("📷  Webcam");
         _webcamDevice.Items.Add("(Detecting webcam...)");
@@ -788,6 +790,34 @@ public sealed class MainForm : Form
     }
 
     // ------------------------------------------------------------ device tests
+
+    private async Task CheckMyPcAsync()
+    {
+        _checkPc.Enabled = false;
+        _status.Text = "Checking this PC...";
+        try
+        {
+            bool hardware = _encoder is "h264_nvenc" or "h264_qsv" or "h264_amf" or "h264_mf";
+            var result = await SystemCheck.RunAsync(
+                _ffmpegPath,
+                _encoder == null ? "not detected yet" : Ffmpeg.FriendlyEncoderName(_encoder),
+                hardware,
+                _mics.Count, _speakers.Count, _webcams.Count);
+            var answer = MessageBox.Show(this,
+                result.Report + "\nApply the recommended settings now?",
+                "ApnaRecorder - Check my PC",
+                MessageBoxButtons.YesNo, MessageBoxIcon.Information);
+            if (answer == DialogResult.Yes)
+            {
+                _quality.SelectedIndex = result.QualityIndex;
+                _fps.SelectedIndex = result.FpsIndex;
+                _resolution.SelectedIndex = result.ResolutionIndex;
+                _status.Text = "Recommended settings applied for this PC.";
+            }
+            else _status.Text = "PC check done.";
+        }
+        finally { _checkPc.Enabled = true; }
+    }
 
     private async Task TestMicrophoneAsync()
     {
