@@ -1,0 +1,160 @@
+using System.Diagnostics;
+using System.Runtime.InteropServices;
+
+namespace ApnaRecorder;
+
+/// <summary>Small Windows helpers that .NET does not offer directly.</summary>
+public static class SystemInterop
+{
+    // ------------------------------------------------------ process speed
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct PowerThrottlingState { public uint Version, ControlMask, StateMask; }
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool SetProcessInformation(IntPtr process, int infoClass, ref PowerThrottlingState info, int size);
+
+    /// <summary>
+    /// Windows 11 slows down programs without a visible window ("Efficiency mode")
+    /// and makes their timers coarse. FFmpeg has no window and our own window is
+    /// minimized while recording, so both must opt out or frames come unevenly.
+    /// </summary>
+    public static void DisablePowerThrottling(Process process)
+    {
+        try
+        {
+            const int ProcessPowerThrottling = 4;
+            const uint ExecutionSpeed = 1, IgnoreTimerResolution = 4;
+            var state = new PowerThrottlingState { Version = 1, ControlMask = ExecutionSpeed | IgnoreTimerResolution, StateMask = 0 };
+            if (!SetProcessInformation(process.Handle, ProcessPowerThrottling, ref state, Marshal.SizeOf<PowerThrottlingState>()))
+            {
+                state.ControlMask = ExecutionSpeed; // Windows 10 does not know the timer flag
+                SetProcessInformation(process.Handle, ProcessPowerThrottling, ref state, Marshal.SizeOf<PowerThrottlingState>());
+            }
+        }
+        catch { /* only a speed hint */ }
+    }
+
+    // ------------------------------------------------------------ monitors
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct NativeRect { public int Left, Top, Right, Bottom; }
+
+    [DllImport("user32.dll")] private static extern IntPtr MonitorFromRect(ref NativeRect rect, uint flags);
+
+    public static IntPtr MonitorHandle(Rectangle bounds)
+    {
+        var r = new NativeRect { Left = bounds.Left, Top = bounds.Top, Right = bounds.Right, Bottom = bounds.Bottom };
+        return MonitorFromRect(ref r, 2); // nearest
+    }
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    private struct DevMode
+    {
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string DeviceName;
+        public ushort SpecVersion, DriverVersion, Size, DriverExtra;
+        public uint Fields;
+        public int PositionX, PositionY;
+        public uint DisplayOrientation, DisplayFixedOutput;
+        public short Color, Duplex, YResolution, TTOption, Collate;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string FormName;
+        public ushort LogPixels;
+        public uint BitsPerPel, PelsWidth, PelsHeight, DisplayFlags, DisplayFrequency;
+        public uint IcmMethod, IcmIntent, MediaType, DitherType, Reserved1, Reserved2, PanningWidth, PanningHeight;
+    }
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern bool EnumDisplaySettings(string deviceName, int mode, ref DevMode devMode);
+
+    /// <summary>Monitor refresh rate in Hz, 0 when unknown.</summary>
+    public static int RefreshRate(string deviceName)
+    {
+        try
+        {
+            var mode = new DevMode { Size = (ushort)Marshal.SizeOf<DevMode>() };
+            return EnumDisplaySettings(deviceName, -1, ref mode) ? (int)mode.DisplayFrequency : 0;
+        }
+        catch { return 0; }
+    }
+
+    // ---------------------------------------------------------------- DXGI
+    // Desktop Duplication counts monitors in graphics-card order, which can
+    // differ from the order Windows Forms uses. Match them by device name.
+
+    [ComImport, Guid("770aae78-f26f-4dba-a829-253c83d1b387"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    private interface IDXGIFactory1
+    {
+        void SetPrivateData(); void SetPrivateDataInterface(); void GetPrivateData(); void GetParent();
+        [PreserveSig] int EnumAdapters(uint index, out IDXGIAdapter adapter);
+    }
+
+    [ComImport, Guid("2411e7e1-12ac-4ccf-bd14-9798e8534dc0"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    private interface IDXGIAdapter
+    {
+        void SetPrivateData(); void SetPrivateDataInterface(); void GetPrivateData(); void GetParent();
+        [PreserveSig] int EnumOutputs(uint index, out IDXGIOutput output);
+        [PreserveSig] int GetDesc(out AdapterDesc desc);
+    }
+
+    [ComImport, Guid("ae02eedb-c735-4690-8d52-5a8dc20213aa"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    private interface IDXGIOutput
+    {
+        void SetPrivateData(); void SetPrivateDataInterface(); void GetPrivateData(); void GetParent();
+        [PreserveSig] int GetDesc(out OutputDesc desc);
+    }
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    private struct AdapterDesc
+    {
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)] public string Description;
+        public uint VendorId, DeviceId, SubSysId, Revision;
+        public UIntPtr DedicatedVideoMemory, DedicatedSystemMemory, SharedSystemMemory;
+        public long Luid;
+    }
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    private struct OutputDesc
+    {
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string DeviceName;
+        public NativeRect DesktopCoordinates;
+        public int AttachedToDesktop, Rotation;
+        public IntPtr Monitor;
+    }
+
+    [DllImport("dxgi.dll")]
+    private static extern int CreateDXGIFactory1(ref Guid iid, [MarshalAs(UnmanagedType.Interface)] out IDXGIFactory1 factory);
+
+    /// <summary>
+    /// Desktop Duplication number of this monitor. -1 when the monitor hangs on a
+    /// second graphics card (Desktop Duplication cannot reach it from the first).
+    /// </summary>
+    public static int DuplicationIndex(Screen screen, int fallback)
+    {
+        try
+        {
+            var iid = typeof(IDXGIFactory1).GUID;
+            if (CreateDXGIFactory1(ref iid, out var factory) < 0) return fallback;
+            if (factory.EnumAdapters(0, out var adapter) < 0) return fallback;
+            for (uint i = 0; adapter.EnumOutputs(i, out var output) >= 0; i++)
+                if (output.GetDesc(out var desc) >= 0 && desc.DeviceName == screen.DeviceName) return (int)i;
+            return -1;
+        }
+        catch { return fallback; }
+    }
+
+    /// <summary>Names of the real graphics cards in this PC.</summary>
+    public static List<string> GraphicsCards()
+    {
+        var names = new List<string>();
+        try
+        {
+            var iid = typeof(IDXGIFactory1).GUID;
+            if (CreateDXGIFactory1(ref iid, out var factory) < 0) return names;
+            for (uint i = 0; factory.EnumAdapters(i, out var adapter) >= 0; i++)
+                if (adapter.GetDesc(out var desc) >= 0 && desc.VendorId != 0x1414) // 0x1414 = Microsoft software renderer
+                    names.Add(desc.Description.Trim());
+        }
+        catch { /* list stays short */ }
+        return names;
+    }
+}
