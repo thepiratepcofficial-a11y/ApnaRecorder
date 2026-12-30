@@ -1,5 +1,5 @@
 # Local Windows build: publish the app, fetch FFmpeg, make the portable zip.
-# Needs: .NET 8 SDK (free, https://dotnet.microsoft.com/download)
+# Needs: .NET 10 SDK (free, https://dotnet.microsoft.com/download)
 $ErrorActionPreference = "Stop"
 $root = [System.IO.Path]::GetFullPath((Join-Path $PSScriptRoot ".."))
 Set-Location $root
