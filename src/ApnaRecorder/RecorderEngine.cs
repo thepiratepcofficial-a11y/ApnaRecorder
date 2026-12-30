@@ -27,7 +27,7 @@ public sealed class RecorderEngine : IDisposable
         public string? SystemPath;
         public DateTime MicStartedUtc;
         public DateTime SystemStartedUtc;
-        public bool HasWebcam;
+        public CameraPipe? Camera;
         public TimeSpan Duration;
 
         /// <summary>Clock time of the first picture. Everything else is lined up with this.</summary>
@@ -55,7 +55,18 @@ public sealed class RecorderEngine : IDisposable
     public bool IsRecording { get; private set; }
     public bool IsPaused { get; private set; }
     public bool IsZoomed { get; private set; }
+
+    /// <summary>The user wants the webcam. The camera itself may still be starting or have failed.</summary>
     public bool IsWebcamOn { get; private set; }
+
+    /// <summary>Null when the webcam is switched off.</summary>
+    public CameraState? WebcamState => IsWebcamOn ? _camera?.State : null;
+    private volatile CameraFeed? _camera;
+    private string? _cameraWarning;
+
+    /// <summary>The camera came late but works now: its warning is out of date.</summary>
+    public void CameraWorks() { if (Warning == _cameraWarning) Warning = null; }
+    private double _videoSeconds; // length written by the running segment so far
     public string CaptureMethodName => CaptureCommand.FriendlyName(_method);
     public float MicLevel => _mic?.PeakLevel ?? 0;
     public float SystemLevel => _system?.PeakLevel ?? 0;
@@ -86,9 +97,15 @@ public sealed class RecorderEngine : IDisposable
         if (settings.Kind == CaptureKind.AllMonitors && Screen.AllScreens.Length == 1)
             settings.Kind = CaptureKind.Monitor;
 
-        IsWebcamOn = settings.WebcamEnabled && !string.IsNullOrEmpty(settings.WebcamDeviceName);
-        if (IsWebcamOn) await PrepareWebcamAsync();
-        settings.WebcamEnabled = IsWebcamOn;
+        IsWebcamOn = settings.WebcamEnabled = settings.WebcamEnabled && settings.Webcam != null;
+        if (IsWebcamOn)
+        {
+            StartCamera();
+            // Give the camera a moment, so it is there from the first second. But never wait for it longer.
+            if (!await _camera!.WaitForPictureAsync(TimeSpan.FromSeconds(5)))
+                Warning = _cameraWarning = "Recording runs WITHOUT the webcam. " + Cameras.ProblemText(_camera.Error) +
+                          " It appears by itself as soon as it works.";
+        }
         _method = await Ffmpeg.FindCaptureMethodAsync(_ffmpegPath, settings);
 
         Directory.CreateDirectory(settings.OutputFolder);
@@ -104,6 +121,19 @@ public sealed class RecorderEngine : IDisposable
         {
             StartSegment();
             await WaitForFirstFrameAsync();
+        }
+        catch when (IsWebcamOn)
+        {
+            // Whatever went wrong: the recording is more important than the webcam.
+            AbortSegment();
+            DropWebcam();
+            try
+            {
+                _method = await Ffmpeg.FindCaptureMethodAsync(_ffmpegPath, settings);
+                StartSegment();
+                await WaitForFirstFrameAsync();
+            }
+            catch { AbortSegment(); throw; }
         }
         catch
         {
@@ -125,16 +155,34 @@ public sealed class RecorderEngine : IDisposable
                 throw new InvalidOperationException("Recording could not start.\n\n" + Tail(LogText()));
             await Task.Delay(100);
         }
+        // With a webcam also check that the mixed picture really arrives in the file.
+        for (int i = 0; i < 80 && segment.Camera != null && _videoSeconds <= 0; i++)
+        {
+            if (process.HasExited || i == 79)
+                throw new InvalidOperationException("Recording with webcam could not start.\n\n" + Tail(LogText()));
+            await Task.Delay(100);
+        }
     }
 
-    private async Task PrepareWebcamAsync()
+    private void StartCamera()
     {
-        var (options, error) = await Ffmpeg.FindWebcamOptionsAsync(_ffmpegPath, _settings!.WebcamDeviceName!);
-        if (options == null)
-            throw new InvalidOperationException(
-                "The webcam did not start. Close other apps that use the camera (Zoom, Teams, browser) and check " +
-                "Windows Settings > Privacy & security > Camera.\n\n" + Tail(error));
-        _settings.WebcamInputOptions = options;
+        var (w, h) = CaptureCommand.TargetSize(_settings!);
+        _camera ??= new CameraFeed(_ffmpegPath, _settings!.Webcam!, CaptureCommand.WebcamBox(w, h).Size);
+    }
+
+    private void StopCamera()
+    {
+        var camera = _camera;
+        _camera = null;
+        if (camera != null) _ = Task.Run(camera.Dispose); // may take a second, nothing has to wait for it
+    }
+
+    private void DropWebcam()
+    {
+        IsWebcamOn = false;
+        _settings!.WebcamEnabled = false;
+        StopCamera();
+        Warning = "The webcam could not be added, so recording runs WITHOUT it.";
     }
 
     public async Task PauseAsync()
@@ -196,22 +244,38 @@ public sealed class RecorderEngine : IDisposable
         return new Rectangle(x, y, width, height);
     }
 
-    /// <summary>Turn the webcam picture-in-picture on/off mid-recording (short segment switch).</summary>
+    /// <summary>
+    /// Webcam on/off while recording. If the running segment has a place for the camera nothing
+    /// is interrupted; otherwise a new segment with such a place is started.
+    /// </summary>
     public async Task ToggleWebcamAsync()
     {
         if (!IsRecording || IsPaused || _settings == null || _switching) return;
-        if (string.IsNullOrEmpty(_settings.WebcamDeviceName))
-            throw new InvalidOperationException("No webcam detected on this PC.");
+        if (_settings.Webcam == null) throw new InvalidOperationException("No webcam was found on this PC.");
+        if (IsWebcamOn)
+        {
+            IsWebcamOn = false; // the pipe sends invisible pictures from now on
+            StopCamera();
+            return;
+        }
         _switching = true;
         try
         {
-            if (!IsWebcamOn) await PrepareWebcamAsync(); // test first: a failing camera must not cut the recording
+            IsWebcamOn = true;
+            StartCamera();
+            if (_current?.Camera != null) return;
+            if (!await _camera!.WaitForPictureAsync(TimeSpan.FromSeconds(20)))
+            {
+                var problem = Cameras.ProblemText(_camera.Error);
+                IsWebcamOn = false;
+                StopCamera();
+                throw new InvalidOperationException(problem + " The recording continues without it.");
+            }
+            if (!IsRecording || _current == null) return;
             var settings = _settings.Clone();
-            settings.WebcamEnabled = !IsWebcamOn;
+            settings.WebcamEnabled = true;
             var method = await Ffmpeg.FindCaptureMethodAsync(_ffmpegPath, settings);
             await CloseSegmentAsync();
-            IsWebcamOn = settings.WebcamEnabled;
-            _settings.WebcamEnabled = IsWebcamOn;
             _method = method;
             StartSegment();
         }
@@ -228,6 +292,7 @@ public sealed class RecorderEngine : IDisposable
         if (!IsPaused) await CloseSegmentAsync();
         IsRecording = false;
         IsPaused = false;
+        StopCamera(); // its light goes off now, not after the video is finished
         if (_segments.Count == 0)
             throw new InvalidOperationException("Nothing was recorded, so there is no video to save.");
 
@@ -290,7 +355,7 @@ public sealed class RecorderEngine : IDisposable
         {
             return await ZoomRenderer.RenderAsync(_ffmpegPath, segment.VideoPath, _sessionFolder!,
                 segment.Duration.TotalSeconds, start, steps, s, _method,
-                segment.HasWebcam ? CaptureCommand.WebcamBox(w, h) : null,
+                segment.Camera != null ? CaptureCommand.WebcamBox(w, h) : null, segment.Camera?.Visible,
                 part => status?.Invoke($"Making zoom smooth... {part * 100:0}%"));
         }
         catch (Exception ex)
@@ -312,9 +377,15 @@ public sealed class RecorderEngine : IDisposable
         var segment = new Segment
         {
             VideoPath = Path.Combine(_sessionFolder!, $"segment{index}-video.mp4"),
-            LaunchedUtc = DateTime.UtcNow,
-            HasWebcam = IsWebcamOn
+            LaunchedUtc = DateTime.UtcNow
         };
+        if (IsWebcamOn)
+        {
+            var (w, h) = CaptureCommand.TargetSize(s);
+            segment.Camera = new CameraPipe(CaptureCommand.WebcamBox(w, h).Size, () => _camera?.Latest, () => segment.FirstFrameUtc);
+        }
+        s.WebcamPipeName = segment.Camera?.Name;
+        _videoSeconds = 0;
         _current = segment;
         _lastVideoSeconds = 0;
         _lastProgressUtc = DateTime.UtcNow;
@@ -383,6 +454,7 @@ public sealed class RecorderEngine : IDisposable
     private void WatchSpeed(string? line)
     {
         if (line == null || Ffmpeg.ProgressSeconds(line) is not { } seconds) return;
+        _videoSeconds = seconds;
         double real = (DateTime.UtcNow - _lastProgressUtc).TotalSeconds;
         if (real < 3) return;
         bool slow = seconds - _lastVideoSeconds < real * 0.85;
@@ -404,6 +476,7 @@ public sealed class RecorderEngine : IDisposable
         _switching = true;
         // While the PC stays locked every try fails, so do not try too often.
         _nextRestartUtc = DateTime.UtcNow.AddSeconds(_current?.FirstFrameUtc == null ? 4 : 1);
+        if (_current?.Camera != null && _videoSeconds <= 0) DropWebcam(); // it never worked with the camera
         try
         {
             await CloseSegmentAsync();
@@ -445,6 +518,7 @@ public sealed class RecorderEngine : IDisposable
             }
             process.Dispose();
         }
+        segment.Camera?.Dispose();
 
         segment.Duration = endedUtc - segment.VideoStartUtc;
         if (segment.Duration < TimeSpan.Zero) segment.Duration = TimeSpan.Zero;
@@ -483,6 +557,7 @@ public sealed class RecorderEngine : IDisposable
     {
         try { _videoProcess?.Kill(entireProcessTree: true); } catch { /* already gone */ }
         _videoProcess = null;
+        _current?.Camera?.Dispose();
         _current = null;
         StopAudio(null, DateTime.UtcNow);
     }
@@ -559,5 +634,9 @@ public sealed class RecorderEngine : IDisposable
     private static string Tail(string text) =>
         text.Length <= 1500 ? text : text[^1500..];
 
-    public void Dispose() => AbortSegment();
+    public void Dispose()
+    {
+        AbortSegment();
+        StopCamera();
+    }
 }
