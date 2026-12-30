@@ -74,6 +74,12 @@ public sealed class RecordingSettings
 
     public CameraDevice? Webcam { get; set; }
 
+    /// <summary>Webcam picture a seventh of the video width instead of a tenth.</summary>
+    public bool WebcamMedium { get; set; }
+
+    /// <summary>Background of the webcam picture: as it is, blurred, or one colour.</summary>
+    public CameraLook WebcamLook { get; set; } = CameraLook.Original;
+
     /// <summary>Named pipe that delivers the camera pictures, see <see cref="CameraPipe"/>.</summary>
     public string? WebcamPipeName { get; set; }
 
