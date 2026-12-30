@@ -61,11 +61,15 @@ public static class CaptureCommand
         var (w, h) = TargetSize(s);
         string pix = Ffmpeg.InputPixelFormat(s.Encoder!);
         var sb = new StringBuilder("-hide_banner -loglevel error -nostats -progress pipe:1 -y ");
-        AppendScreenInput(sb, s, method, w, h);
+        bool webcam = s.WebcamEnabled && s.WebcamPipeName != null;
+        // With a webcam the clock is read inside the capture source: FFmpeg opens the camera pipe after
+        // the screen, so further down the first picture would already be old. GDI has no such place.
+        bool clockInSource = webcam && method != CaptureMethod.Gdi;
+        AppendScreenInput(sb, s, method, w, h, clockInSource ? "," + FirstFrameClock : "");
 
         string cpuConvert = $"scale={w}:{h}:flags=bilinear:out_color_matrix=bt709:out_range=tv,format={pix},{CpuColour}";
         string gpuConvert = $"scale_d3d11=width={w}:height={h}:format=nv12";
-        string chain = FirstFrameClock + "," + method switch
+        string chain = (clockInSource ? "" : FirstFrameClock + ",") + method switch
         {
             CaptureMethod.GpuDirect => $"{gpuConvert},{GpuColour}",
             CaptureMethod.GpuCopy => $"{gpuConvert},hwdownload,format=nv12,{GpuColour},format={pix}",
@@ -75,14 +79,14 @@ public static class CaptureCommand
             _ => cpuConvert
         };
 
-        if (s.WebcamEnabled && !string.IsNullOrEmpty(s.WebcamDeviceName))
+        if (webcam)
         {
             var cam = WebcamBox(w, h);
-            sb.Append($"-thread_queue_size 64 -rtbufsize 64M -f dshow {s.WebcamInputOptions} -i video={Ffmpeg.Quote(s.WebcamDeviceName)} ");
+            sb.Append($"-probesize 32 -analyzeduration 0 -f rawvideo -pixel_format bgra -video_size {cam.Width}x{cam.Height} " +
+                      $"-framerate {CameraPipe.Fps} -i \\\\.\\pipe\\{s.WebcamPipeName} ");
             sb.Append($"-filter_complex \"[0:v]{chain}[bg];" +
-                      $"[1:v]scale={cam.Width}:{cam.Height}:force_original_aspect_ratio=decrease," +
-                      $"pad={cam.Width}:{cam.Height}:(ow-iw)/2:(oh-ih)/2,setsar=1,format=yuv420p[cam];" +
-                      $"[bg][cam]overlay={cam.X}:{cam.Y}:format=yuv420,format={pix}[v]\" -map \"[v]\" ");
+                      $"[1:v]setsar=1,format=yuva420p[cam];" +
+                      $"[bg][cam]overlay={cam.X}:{cam.Y}:format=yuv420:eof_action=pass,format={pix}[v]\" -map \"[v]\" ");
         }
         else
         {
@@ -111,7 +115,7 @@ public static class CaptureCommand
     public static string ColourTags(CaptureMethod method) =>
         method is CaptureMethod.GpuDirect or CaptureMethod.GpuCopy or CaptureMethod.WgcCopy ? GpuColour : CpuColour;
 
-    private static void AppendScreenInput(StringBuilder sb, RecordingSettings s, CaptureMethod method, int w, int h)
+    private static void AppendScreenInput(StringBuilder sb, RecordingSettings s, CaptureMethod method, int w, int h, string sourceFilter)
     {
         var inv = CultureInfo.InvariantCulture;
         int cursor = s.RecordCursor ? 1 : 0;
@@ -128,7 +132,7 @@ public static class CaptureCommand
                     int x = Math.Max(0, s.Area.X - s.MonitorBounds.X), y = Math.Max(0, s.Area.Y - s.MonitorBounds.Y);
                     sb.Append(inv, $":video_size={areaW}x{areaH}:offset_x={x}:offset_y={y}");
                 }
-                sb.Append("\" ");
+                sb.Append(sourceFilter).Append("\" ");
                 break;
 
             case CaptureMethod.WgcCopy:
@@ -136,7 +140,7 @@ public static class CaptureCommand
                 {
                     // Keeps working when the window is resized: it is fitted into the first size.
                     sb.Append(inv, $"-f lavfi -i \"gfxcapture=hwnd={s.WindowHandle.ToInt64()}:capture_cursor={cursor}:" +
-                                   $"max_framerate=120:width={w}:height={h}:resize_mode=scale_aspect\" ");
+                                   $"max_framerate=120:width={w}:height={h}:resize_mode=scale_aspect{sourceFilter}\" ");
                     break;
                 }
                 sb.Append(inv, $"-f lavfi -i \"gfxcapture=hmonitor={s.MonitorHandle.ToInt64()}:capture_cursor={cursor}:max_framerate=120");
@@ -146,7 +150,7 @@ public static class CaptureCommand
                     int right = Math.Max(0, s.MonitorBounds.Width - left - areaW), bottom = Math.Max(0, s.MonitorBounds.Height - top - areaH);
                     sb.Append(inv, $":crop_left={left}:crop_top={top}:crop_right={right}:crop_bottom={bottom}:width={areaW}:height={areaH}");
                 }
-                sb.Append("\" ");
+                sb.Append(sourceFilter).Append("\" ");
                 break;
 
             default:
