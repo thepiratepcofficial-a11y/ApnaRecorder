@@ -123,13 +123,14 @@ public static class CaptureCommand
     {
         var inv = CultureInfo.InvariantCulture;
         int cursor = s.RecordCursor ? 1 : 0;
+        string adapter = s.MonitorAdapter >= 0 ? $"adapter={s.MonitorAdapter}:" : "";
         int areaW = Even(s.Area.Width), areaH = Even(s.Area.Height);
         switch (method)
         {
             case CaptureMethod.GpuDirect:
             case CaptureMethod.GpuCopy:
             case CaptureMethod.CpuConvert:
-                sb.Append(inv, $"-f lavfi -i \"ddagrab=output_idx={s.MonitorIndex}:framerate={s.Fps}:draw_mouse={cursor}");
+                sb.Append(inv, $"-f lavfi -i \"ddagrab={adapter}output_idx={s.MonitorIndex}:framerate={s.Fps}:draw_mouse={cursor}");
                 if (s.Kind == CaptureKind.Region)
                 {
                     // Cut the area out on the GPU, before anything is copied.
@@ -143,11 +144,11 @@ public static class CaptureCommand
                 if (s.Kind == CaptureKind.Window)
                 {
                     // Keeps working when the window is resized: it is fitted into the first size.
-                    sb.Append(inv, $"-f lavfi -i \"gfxcapture=hwnd={s.WindowHandle.ToInt64()}:capture_cursor={cursor}:" +
+                    sb.Append(inv, $"-f lavfi -i \"gfxcapture={adapter}hwnd={s.WindowHandle.ToInt64()}:capture_cursor={cursor}:" +
                                    $"max_framerate=120:width={w}:height={h}:resize_mode=scale_aspect{sourceFilter}\" ");
                     break;
                 }
-                sb.Append(inv, $"-f lavfi -i \"gfxcapture=hmonitor={s.MonitorHandle.ToInt64()}:capture_cursor={cursor}:max_framerate=120");
+                sb.Append(inv, $"-f lavfi -i \"gfxcapture={adapter}hmonitor={s.MonitorHandle.ToInt64()}:capture_cursor={cursor}:max_framerate=120");
                 if (s.Kind == CaptureKind.Region)
                 {
                     int left = Math.Max(0, s.Area.X - s.MonitorBounds.X), top = Math.Max(0, s.Area.Y - s.MonitorBounds.Y);
