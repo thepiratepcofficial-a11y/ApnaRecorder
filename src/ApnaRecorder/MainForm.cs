@@ -38,6 +38,9 @@ public sealed class MainForm : Form
 
     private readonly CheckBox _webcamOn = new() { Text = "📷 Webcam picture-in-picture", AutoSize = true };
     private readonly ComboBox _webcamDevice = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 300 };
+    private readonly ComboBox _webcamSize = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 150 };
+    private readonly ComboBox _webcamBackground = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 210 };
+    private readonly Button _webcamColour = new() { Text = "Choose colour", Width = 130 };
     private readonly Button _testMic = new() { Text = "🎙 Test mic", Width = 90 };
     private readonly Button _testSpeaker = new() { Text = "🔊 Test speaker", Width = 110 };
     private readonly Button _testWebcam = new() { Text = "📷 Test webcam", Width = 125 };
@@ -77,10 +80,12 @@ public sealed class MainForm : Form
     private NotifyIcon? _tray;
     private List<CameraDevice> _webcams = new();
     private bool _wantWebcam; // the user's last choice, kept while no camera is connected
-    private bool _pauseBusy, _cameraProblemShown;
+    private bool _pauseBusy, _cameraProblemShown, _effectProblemShown;
     private CameraPreviewForm? _cameraPreview;
+    private CameraWindow? _cameraWindow;
+    private bool _showCamera = true; // live webcam picture on the screen while recording
 
-    /// <summary>Version from ApnaRecorder.csproj, e.g. 0.6.1.</summary>
+    /// <summary>Version from ApnaRecorder.csproj, e.g. 0.6.2.</summary>
     public static readonly string Version = Application.ProductVersion.Split('+')[0];
     private DateTime _lastZoomRecenterUtc = DateTime.MinValue;
     private readonly System.Windows.Forms.Timer _deviceTimer = new() { Interval = 1200 }; // waits until Windows has finished connecting a device
@@ -92,7 +97,7 @@ public sealed class MainForm : Form
     public MainForm()
     {
         Text = $"ApnaRecorder {Version} - free HD screen recorder";
-        ClientSize = new Size(760, 1000);
+        ClientSize = new Size(760, 1042);
         MinimumSize = new Size(720, 560);
         AutoScroll = true;
         // Small laptop screens: use the height that is there and scroll the rest.
@@ -117,7 +122,7 @@ public sealed class MainForm : Form
             b.Font = new Font("Segoe UI", 10, FontStyle.Bold);
         }
         foreach (var b in new Button[] { _refreshWindows, _selectRegion, _browse, _testMic,
-                     _testSpeaker, _testWebcam, _zoomPreview, _openFolder, _editVideo, _detect, _checkPc })
+                     _testSpeaker, _testWebcam, _webcamColour, _zoomPreview, _openFolder, _editVideo, _detect, _checkPc })
         {
             b.FlatStyle = FlatStyle.Flat;
             b.BackColor = Color.White;
@@ -129,6 +134,7 @@ public sealed class MainForm : Form
         BuildLayout();
         LoadChoices();
         LoadSettings();
+        WebcamLookChanged();
         RefreshHistory();
 
         _uiTimer.Tick += (_, _) => UpdateTimer();
@@ -152,6 +158,8 @@ public sealed class MainForm : Form
         _testMic.Click += async (_, _) => await TestMicrophoneAsync();
         _testSpeaker.Click += (_, _) => TestSpeaker();
         _testWebcam.Click += (_, _) => TestWebcam();
+        _webcamBackground.SelectedIndexChanged += (_, _) => WebcamLookChanged();
+        _webcamColour.Click += (_, _) => ChooseWebcamColour();
         _checkPc.Click += async (_, _) => await CheckMyPcAsync();
         _zoomPreview.Click += (_, _) =>
         {
@@ -250,7 +258,12 @@ public sealed class MainForm : Form
         Heading("📷  Webcam");
         _webcamDevice.Items.Add("(Detecting webcam...)");
         _webcamDevice.SelectedIndex = 0;
+        _webcamSize.Items.AddRange(new object[] { "Small picture", "Medium picture" });
+        _webcamSize.SelectedIndex = 0;
+        _webcamBackground.Items.AddRange(new object[] { "Background: as it is", "Background: blur", "Background: one colour" });
+        _webcamBackground.SelectedIndex = 0;
         Row(_webcamOn, _webcamDevice, _testWebcam);
+        Row(_webcamSize, _webcamBackground, _webcamColour);
         Row(_minimizeOnStart);
 
         Heading("💾  Save to");
@@ -494,6 +507,8 @@ public sealed class MainForm : Form
             WebcamEnabled = _webcamOn.Checked && _webcams.Count > 0,
             Webcam = _webcams.Count > 0 && _webcamDevice.SelectedIndex >= 0
                 ? _webcams[_webcamDevice.SelectedIndex] : null,
+            WebcamMedium = _webcamSize.SelectedIndex == 1,
+            WebcamLook = WebcamLook,
             OutputFolder = _outputFolder.Text.Trim(),
             Encoder = _encoder,
             PreferredMethod = _preferredMethod
@@ -552,7 +567,7 @@ public sealed class MainForm : Form
             var settings = BuildSettings();
             SaveSettings(settings);
             _start.Enabled = false;
-            _cameraProblemShown = false;
+            _cameraProblemShown = _effectProblemShown = false;
             _cameraPreview?.Close(); // the camera can only be used once at a time
             _status.Text = settings.WebcamEnabled ? "Starting the webcam and the recording..."
                 : "Starting... (the first start checks the best capture method)";
@@ -676,6 +691,8 @@ public sealed class MainForm : Form
         _bar?.Close();
         _bar?.Dispose();
         _bar = null;
+        _cameraWindow?.Close();
+        _cameraWindow = null;
         _clicks?.Dispose();
         _clicks = null;
     }
@@ -711,10 +728,15 @@ public sealed class MainForm : Form
     {
         if (_drawing != null) { _drawing.Close(); return; }
         _drawing = new DrawOverlay();
-        _drawing.FormClosing += (_, _) => { if (_bar != null) _bar.Owner = null; }; // or the bar would close too
+        _drawing.FormClosing += (_, _) => // or they would close too
+        {
+            if (_bar != null) _bar.Owner = null;
+            if (_cameraWindow != null) _cameraWindow.Owner = null;
+        };
         _drawing.FormClosed += (_, _) => { _drawing = null; _bar?.SetDraw(false); }; // also when closed with Exit or Esc
         _drawing.Show();
         _bar?.SetDraw(true);
+        if (_cameraWindow != null) _cameraWindow.Owner = _drawing;
         if (_bar == null) return;
         _bar.Owner = _drawing; // keeps Pause and Stop clickable above the drawing
         _bar.Raise();
@@ -837,6 +859,10 @@ public sealed class MainForm : Form
         public bool Mic { get; set; } = true;
         public bool SystemAudio { get; set; } = true;
         public bool Webcam { get; set; }
+        public int WebcamSizeIndex { get; set; }
+        public int WebcamBackgroundIndex { get; set; }
+        public int WebcamColour { get; set; } = CameraLook.Original.Colour.ToArgb();
+        public bool ShowCamera { get; set; } = true;
         public bool MinimizeOnStart { get; set; } = true;
         public bool ZoomFollow { get; set; }
         public CaptureMethod PreferredMethod { get; set; } = CaptureMethod.Auto;
@@ -859,6 +885,10 @@ public sealed class MainForm : Form
                 Mic = _micOn.Checked || !_micOn.Enabled, // no device now is not the user's choice
                 SystemAudio = _systemOn.Checked || !_systemOn.Enabled,
                 Webcam = _webcamOn.Enabled ? _webcamOn.Checked : _wantWebcam,
+                WebcamSizeIndex = _webcamSize.SelectedIndex,
+                WebcamBackgroundIndex = _webcamBackground.SelectedIndex,
+                WebcamColour = _colour.ToArgb(),
+                ShowCamera = _showCamera,
                 MinimizeOnStart = _minimizeOnStart.Checked,
                 ZoomFollow = _zoomFollow.Checked,
                 PreferredMethod = _preferredMethod
@@ -885,6 +915,10 @@ public sealed class MainForm : Form
             if (_micOn.Enabled) _micOn.Checked = saved.Mic;
             if (_systemOn.Enabled) _systemOn.Checked = saved.SystemAudio;
             _webcamOn.Checked = _wantWebcam = saved.Webcam;
+            _webcamSize.SelectedIndex = Math.Clamp(saved.WebcamSizeIndex, 0, _webcamSize.Items.Count - 1);
+            _webcamBackground.SelectedIndex = Math.Clamp(saved.WebcamBackgroundIndex, 0, _webcamBackground.Items.Count - 1);
+            _colour = Color.FromArgb(255, Color.FromArgb(saved.WebcamColour));
+            _showCamera = saved.ShowCamera;
             _minimizeOnStart.Checked = saved.MinimizeOnStart;
             _zoomFollow.Checked = saved.ZoomFollow;
             _preferredMethod = saved.PreferredMethod;
@@ -944,7 +978,52 @@ public sealed class MainForm : Form
         _bar.StopClicked += async () => await StopRecordingAsync();
         _bar.CamClicked += async () => await ToggleWebcamAsync();
         _bar.DrawClicked += ToggleDrawing;
+        _bar.ViewClicked += () => ShowCameraWindow(!_showCamera);
+        _bar.SetView(_showCamera);
         _bar.Show();
+        if (settings.Webcam == null) return;
+
+        // The live webcam picture, there from now on but only visible while the camera runs.
+        var box = CaptureCommand.WebcamBox(settings).Size;
+        var area = settings.Kind == CaptureKind.Window ? Screen.PrimaryScreen!.Bounds
+            : settings.Kind == CaptureKind.AllMonitors ? Screen.PrimaryScreen!.Bounds : settings.Area;
+        double zoom = settings.Kind == CaptureKind.Window ? 1 : settings.Area.Width / (double)CaptureCommand.TargetSize(settings).W;
+        var window = _cameraWindow = new CameraWindow(box, area, zoom);
+        window.HideClicked += () => ShowCameraWindow(false);
+        _ = window.Handle; // so pictures can arrive before it is visible
+        _engine!.CameraPicture += window.ShowPicture;
+    }
+
+    private void ShowCameraWindow(bool show)
+    {
+        _showCamera = show;
+        _bar?.SetView(show);
+        if (_engine is { } engine) ShowCameraState(engine);
+        if (show && _engine is { IsWebcamOn: false }) _status.Text = "Press Cam first, then the live picture is shown.";
+    }
+
+    // --------------------------------------------------------- webcam background
+
+    private Color _colour = CameraLook.Original.Colour;
+
+    private CameraLook WebcamLook => new((CameraBackground)Math.Max(0, _webcamBackground.SelectedIndex), _colour);
+
+    /// <summary>Also works while the camera is running, in the test window and in the recording.</summary>
+    private void WebcamLookChanged()
+    {
+        _webcamColour.Enabled = _webcamBackground.SelectedIndex == (int)CameraBackground.Colour;
+        _webcamColour.BackColor = _webcamColour.Enabled ? _colour : Color.White;
+        _webcamColour.ForeColor = _webcamColour.Enabled && _colour.GetBrightness() < 0.6f ? Color.White : Color.Black;
+        _cameraPreview?.SetLook(WebcamLook);
+        _engine?.SetCameraLook(WebcamLook);
+    }
+
+    private void ChooseWebcamColour()
+    {
+        using var dialog = new ColorDialog { Color = _colour, FullOpen = true };
+        if (dialog.ShowDialog(this) != DialogResult.OK) return;
+        _colour = dialog.Color;
+        WebcamLookChanged();
     }
 
     private async Task ToggleWebcamAsync()
@@ -972,6 +1051,22 @@ public sealed class MainForm : Form
             CameraState.Failed => OverlayBar.Cam.Failed,
             _ => OverlayBar.Cam.Off
         });
+        if (_cameraWindow is { } window)
+        {
+            bool show = _showCamera && engine.WebcamState == CameraState.Running;
+            if (show && !window.Visible)
+            {
+                if (_drawing != null) window.Owner = _drawing; // above the drawing
+                window.Show();
+                window.Raise();
+            }
+            else if (!show && window.Visible) window.Hide();
+        }
+        if (engine.CameraEffectProblem is { } problem && !_effectProblemShown)
+        {
+            _effectProblemShown = true;
+            Notify("The webcam background cannot be changed on this PC: " + problem);
+        }
         if (engine.WebcamState == CameraState.Running) { _cameraProblemShown = false; engine.CameraWorks(); }
         else if (engine.WebcamState == CameraState.Failed && !_cameraProblemShown)
         {
@@ -1016,34 +1111,45 @@ public sealed class MainForm : Form
             return;
         }
         _testMic.Enabled = false;
-        _status.Text = "Mic test: speak now (3 seconds)...";
+        var file = Path.Combine(Path.GetTempPath(), $"apna-mic-{Guid.NewGuid():N}.wav");
         try
         {
+            const int seconds = 5;
             float peak = 0;
             var deviceId = _micDevice.SelectedIndex > 0 ? _mics[_micDevice.SelectedIndex - 1].Id : null;
             // Same way as in a real recording, so "test OK" means it also records.
-            var file = Path.Combine(Path.GetTempPath(), $"apna-mic-{Guid.NewGuid():N}.wav");
-            try
+            using (var recorder = AudioTrackRecorder.StartMicrophone(deviceId, file))
             {
-                using var recorder = AudioTrackRecorder.StartMicrophone(deviceId, file);
-                for (int i = 0; i < 60; i++)
+                for (int i = 0; i < seconds * 20; i++)
                 {
+                    if (i % 20 == 0) _status.Text = $"Mic test: speak now... {seconds - i / 20}";
                     await Task.Delay(50);
                     peak = Math.Max(peak, recorder.PeakLevel);
                 }
-                recorder.Stop(TimeSpan.FromSeconds(3));
+                recorder.Stop(TimeSpan.FromSeconds(seconds));
             }
-            finally { try { File.Delete(file); } catch { /* temp file */ } }
             int percent = (int)Math.Clamp(peak * 100, 0, 100);
-            _status.Text = percent > 2
-                ? $"Mic test OK - your voice level reached {percent}%. Mic is working."
+            var result = percent > 2
+                ? $"Mic test OK - your voice level reached {percent}%."
                 : "Mic test: almost no sound heard. Check the mic is not muted and speak closer.";
+            _status.Text = result + " Now playing your voice...";
+            try
+            {
+                var speakerId = _systemDevice.SelectedIndex > 0 ? _speakers[_systemDevice.SelectedIndex - 1].Id : null;
+                await AudioPlayer.PlayAsync(file, speakerId, _micVolume.Value / 100f); // as loud as it will be in the video
+                _status.Text = result + " This is how you will sound in the video.";
+            }
+            catch (Exception ex) { _status.Text = result + " It could not be played: " + ex.Message; }
         }
         catch (Exception ex)
         {
             _status.Text = "Mic test failed: " + ex.Message;
         }
-        finally { _testMic.Enabled = true; }
+        finally
+        {
+            _testMic.Enabled = true;
+            try { File.Delete(file); } catch { /* temp file */ }
+        }
     }
 
     private void TestSpeaker()
@@ -1086,7 +1192,7 @@ public sealed class MainForm : Form
         if (_ffmpegPath == null || _webcams.Count == 0) { _status.Text = "No webcam was found. Press Detect devices."; return; }
         if (_engine != null) { _status.Text = "The webcam is used by the recording. Test it before or after recording."; return; }
         _cameraPreview?.Close();
-        _cameraPreview = new CameraPreviewForm(_ffmpegPath, _webcams[Math.Max(0, _webcamDevice.SelectedIndex)]);
+        _cameraPreview = new CameraPreviewForm(_ffmpegPath, _webcams[Math.Max(0, _webcamDevice.SelectedIndex)], WebcamLook);
         _cameraPreview.FormClosed += (sender, _) => { if (_cameraPreview == sender) _cameraPreview = null; };
         _cameraPreview.Show(this);
     }
