@@ -240,7 +240,7 @@ public sealed class CameraFeed : IDisposable
     /// <summary>Set when the background cannot be blurred or replaced on this PC.</summary>
     public string? EffectProblem { get; private set; }
 
-    public CameraFeed(string ffmpeg, CameraDevice device, Size size, CameraLook? look = null, int fps = 30)
+    public CameraFeed(string ffmpeg, CameraDevice device, Size size, CameraLook? look = null, int fps = 30, Task? after = null)
     {
         _look = look ?? CameraLook.Original;
         _fps = fps;
@@ -253,8 +253,12 @@ public sealed class CameraFeed : IDisposable
         _ffmpeg = ffmpeg;
         Device = device;
         Size = size;
-        new Thread(EffectLoop) { IsBackground = true, Name = "Camera background" }.Start();
-        _worker = Task.Run(RunAsync);
+        new Thread(EffectLoop) { IsBackground = true, Name = "Camera background", Priority = ThreadPriority.BelowNormal }.Start();
+        _worker = Task.Run(async () =>
+        {
+            if (after != null) await Task.WhenAny(after, Task.Delay(5000)); // the same camera is still being closed
+            await RunAsync();
+        });
     }
 
     /// <summary>True as soon as the camera delivers; false when everything failed or the time is over.</summary>
