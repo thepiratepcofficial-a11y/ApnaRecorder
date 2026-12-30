@@ -2,13 +2,23 @@
 
   <PropertyGroup>
     <OutputType>WinExe</OutputType>
-    <TargetFramework>net8.0-windows</TargetFramework>
+    <TargetFramework>net10.0-windows</TargetFramework>
     <UseWindowsForms>true</UseWindowsForms>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <AssemblyName>ApnaRecorder</AssemblyName>
     <RootNamespace>ApnaRecorder</RootNamespace>
-    <Version>0.5.2</Version>
+    <Version>0.6.0</Version>
+    <Product>ApnaRecorder</Product>
+    <Company>ApnaRecorder contributors</Company>
+    <Copyright>MIT licence, ApnaRecorder contributors</Copyright>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <!-- .NET 9+ designer rule for public properties of forms; these forms are written by hand. -->
+    <NoWarn>$(NoWarn);WFO1000</NoWarn>
+    <!-- English user interface only: leaves out 13 folders of translated .NET messages. -->
+    <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
+    <!-- Keep the version free of the commit id, the installer and code signing compare it. -->
+    <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
     <ApplicationIcon>app.ico</ApplicationIcon>
     <Description>Free and open-source HD screen recorder for Windows. No ads, no tracking, no licence key.</Description>
     <!-- Lets the project also compile-check on Linux CI; the app itself runs on Windows only. -->
