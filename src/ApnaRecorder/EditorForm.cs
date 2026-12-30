@@ -315,8 +315,15 @@ public sealed class EditorForm : Form
         UpdateButtons();
     }
 
-    private void FitPreview() => _preview.PictureSize = new Size(
-        Math.Clamp(_picture.Width / 8 * 8, 320, 1600), Math.Clamp(_picture.Height / 8 * 8, 180, 900));
+    private void FitPreview()
+    {
+        // Match the real pixels on screen (display scaling included), so the
+        // preview is as sharp as the exported video.
+        double scale = DeviceDpi / 96.0;
+        _preview.PictureSize = new Size(
+            Math.Clamp((int)(_picture.Width * scale) / 8 * 8, 320, 1920),
+            Math.Clamp((int)(_picture.Height * scale) / 8 * 8, 180, 1080));
+    }
 
     private void ShowFrame()
     {
