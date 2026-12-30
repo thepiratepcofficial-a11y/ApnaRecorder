@@ -81,13 +81,13 @@ export PKG_CONFIG_LIBDIR="$PREFIX/lib/pkgconfig"
   --enable-libvpl --enable-ffnvcodec --enable-nvenc --enable-amf --enable-libopenh264 \
   --disable-encoders --disable-muxers --disable-filters --disable-indevs --disable-outdevs \
   --disable-protocols --disable-hwaccels \
-  --enable-encoder=h264_qsv,h264_nvenc,h264_amf,h264_mf,libopenh264,aac,mp3_mf,pcm_s16le,bmp,mjpeg,rawvideo,wrapped_avframe \
-  --enable-muxer=mp4,ipod,mov,mp3,wav,null,rawvideo,pcm_s16le,segment,image2pipe,framemd5 \
+  --enable-encoder=h264_qsv,h264_nvenc,h264_amf,h264_mf,libopenh264,aac,mp3_mf,pcm_s16le,bmp,mjpeg,gif,rawvideo,wrapped_avframe \
+  --enable-muxer=mp4,ipod,mov,mp3,wav,gif,null,rawvideo,pcm_s16le,segment,image2pipe,framemd5 \
   --enable-indev=lavfi,dshow,gdigrab \
   --enable-protocol=file,pipe \
-  --enable-filter=ddagrab,gfxcapture,scale_d3d11,hwdownload,hwupload,hwmap,scale,format,fps,crop,pad,setsar,setparams,setpts,settb,overlay,concat,trim,atrim,asetpts,zoompan,color,anullsrc,testsrc2,sine,aresample,aformat,anull,null,volume,adelay,amix,apad,split,asplit \
+  --enable-filter=ddagrab,gfxcapture,scale_d3d11,hwdownload,hwupload,hwmap,scale,format,fps,crop,pad,setsar,setparams,setpts,settb,overlay,concat,trim,atrim,asetpts,zoompan,color,anullsrc,testsrc2,sine,aresample,aformat,anull,null,volume,adelay,amix,apad,split,asplit,xfade,fade,afade,lut3d,transpose,hflip,vflip,gblur,tpad,loop,atempo,afftdn,sidechaincompress,alimiter,palettegen,paletteuse,arnndn,asetnsamples,highpass,equalizer,agate,dynaudnorm,acompressor,pan,colorchannelmixer \
   > configure.log 2>&1 || { tail -n 30 ffbuild/config.log; exit 1; }
-for need in DDAGRAB_FILTER GFXCAPTURE_FILTER SCALE_D3D11_FILTER ZOOMPAN_FILTER OVERLAY_FILTER H264_QSV_ENCODER H264_MF_ENCODER DSHOW_INDEV; do
+for need in DDAGRAB_FILTER GFXCAPTURE_FILTER SCALE_D3D11_FILTER ZOOMPAN_FILTER OVERLAY_FILTER H264_QSV_ENCODER H264_MF_ENCODER GIF_ENCODER DSHOW_INDEV XFADE_FILTER LUT3D_FILTER SIDECHAINCOMPRESS_FILTER AFFTDN_FILTER ARNNDN_FILTER DYNAUDNORM_FILTER; do
   grep -q "^CONFIG_$need=yes" ffbuild/config.mak || { echo "FFmpeg was configured without $need"; exit 1; }
 done
 make -j"$JOBS" ffmpeg.exe > make.log 2>&1 || { tail -n 30 make.log; exit 1; }
