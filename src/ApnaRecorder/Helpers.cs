@@ -10,6 +10,7 @@ public static class WindowEnumerator
     private delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
 
     [DllImport("user32.dll")] private static extern bool EnumWindows(EnumWindowsProc proc, IntPtr lParam);
+    [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint processId);
     [DllImport("user32.dll")] private static extern bool IsWindowVisible(IntPtr hWnd);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
     private static extern int GetWindowText(IntPtr hWnd, StringBuilder text, int count);
@@ -27,7 +28,8 @@ public static class WindowEnumerator
             var sb = new StringBuilder(256);
             GetWindowText(hWnd, sb, sb.Capacity);
             var title = sb.ToString().Trim();
-            if (title.Length > 0 && title != "ApnaRecorder")
+            GetWindowThreadProcessId(hWnd, out uint owner);
+            if (title.Length > 0 && owner != (uint)Environment.ProcessId)
                 result.Add(new WindowInfo(hWnd, title));
             return true;
         }, IntPtr.Zero);
