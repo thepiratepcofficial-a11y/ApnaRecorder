@@ -48,7 +48,7 @@ public sealed class EditorPreview : IDisposable
     }
 
     private static string Fit(Size size) =>
-        $"scale={size.Width}:{size.Height}:force_original_aspect_ratio=decrease:flags=fast_bilinear," +
+        $"scale={size.Width}:{size.Height}:force_original_aspect_ratio=decrease:flags=lanczos," +
         $"pad={size.Width}:{size.Height}:(ow-iw)/2:(oh-ih)/2,setsar=1,format=bgr0";
 
     private Bitmap? LoadFrame(string file, double time, Size size)
