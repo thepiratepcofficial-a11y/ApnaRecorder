@@ -472,7 +472,7 @@ public sealed class MainForm : Form
             _stop.Enabled = true;
             int kbps = Ffmpeg.BitrateKbps(settings.SourceSize.Width, settings.SourceSize.Height,
                 settings.Fps, settings.Quality);
-            _status.Text = $"Recording at {settings.Quality} quality (~{kbps / 1000.0:0.0} Mbps). " +
+            _status.Text = $"Recording at {settings.Quality} quality (~{kbps / 1000.0:0.0} Mbps, {_engine.CaptureMethod}). " +
                            "Ctrl+Shift+P pause, Ctrl+Shift+Z zoom, Ctrl+Shift+S stop.";
             _uiTimer.Start();
             ShowOverlayBar(settings.WebcamEnabled);
