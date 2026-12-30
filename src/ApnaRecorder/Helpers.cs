@@ -47,6 +47,9 @@ public sealed class RegionSelectForm : Form
     private Rectangle _selection;
     private bool _dragging;
 
+    // A still picture of the desktop is the background, so the user sees what is being selected.
+    private readonly Bitmap _desktop;
+
     public Rectangle? SelectedArea { get; private set; }
 
     public RegionSelectForm()
@@ -54,12 +57,18 @@ public sealed class RegionSelectForm : Form
         FormBorderStyle = FormBorderStyle.None;
         Bounds = SystemInformation.VirtualScreen;
         StartPosition = FormStartPosition.Manual;
-        BackColor = Color.Magenta;
-        TransparencyKey = Color.Magenta;
+        _desktop = new Bitmap(Bounds.Width, Bounds.Height);
+        using (var g = Graphics.FromImage(_desktop)) g.CopyFromScreen(Bounds.Location, Point.Empty, Bounds.Size);
         Cursor = Cursors.Cross;
         TopMost = true;
         KeyPreview = true;
         DoubleBuffered = true;
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing) _desktop.Dispose();
+        base.Dispose(disposing);
     }
 
     protected override void OnMouseDown(MouseEventArgs e)
@@ -109,6 +118,7 @@ public sealed class RegionSelectForm : Form
     {
         base.OnPaint(e);
         var g = e.Graphics;
+        g.DrawImage(_desktop, 0, 0, _desktop.Width, _desktop.Height);
         // Dim everything, then punch the selection back to full brightness
         // by excluding it from the dim layer.
         using (var dim = new SolidBrush(Color.FromArgb(110, Color.Black)))
