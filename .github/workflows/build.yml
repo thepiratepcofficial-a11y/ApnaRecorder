@@ -9,21 +9,77 @@ on:
 
 permissions:
   contents: write
+  actions: read
 
 jobs:
-  build:
-    runs-on: windows-latest
+  # Small LGPL ffmpeg.exe with only the parts ApnaRecorder uses (about 25 MB
+  # instead of 150+ MB). Built once, then taken from the cache until the
+  # script or a patch changes.
+  ffmpeg:
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
 
-      - name: Set up .NET 8
+      - name: Look for a finished build
+        id: cache
+        uses: actions/cache@v4
+        with:
+          path: ffmpeg-min
+          key: ffmpeg-min-${{ hashFiles('scripts/build-ffmpeg-min.sh', 'scripts/ffmpeg-patches/**') }}
+
+      - name: Build FFmpeg (about 10 minutes, only when something changed)
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq mingw-w64 nasm cmake make git pkg-config
+          bash scripts/build-ffmpeg-min.sh ffmpeg-min
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ffmpeg-min
+          path: ffmpeg-min
+
+  build:
+    needs: ffmpeg
+    runs-on: windows-latest
+    env:
+      # Set the repository variable SIGNPATH_ORGANIZATION_ID after SignPath has accepted the project.
+      SIGN: ${{ startsWith(github.ref, 'refs/tags/v') && vars.SIGNPATH_ORGANIZATION_ID != '' }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up .NET 10
         uses: actions/setup-dotnet@v4
         with:
-          dotnet-version: "8.0.x"
+          dotnet-version: "10.0.x"
 
-      - name: Fetch FFmpeg (LGPL build)
+      - name: Read version, compare it with the tag
+        id: version
         shell: pwsh
-        run: ./scripts/fetch-ffmpeg.ps1 -Destination ./publish/ffmpeg
+        run: |
+          $version = ([xml](Get-Content src/ApnaRecorder/ApnaRecorder.csproj)).Project.PropertyGroup.Version | Where-Object { $_ } | Select-Object -First 1
+          $version = "$version".Trim()
+          if ($env:GITHUB_REF -like "refs/tags/v*" -and $env:GITHUB_REF -ne "refs/tags/v$version") {
+            throw "The tag $env:GITHUB_REF does not match version $version in ApnaRecorder.csproj"
+          }
+          "version=$version" >> $env:GITHUB_OUTPUT
+
+      - name: Get the small FFmpeg
+        uses: actions/download-artifact@v4
+        with:
+          name: ffmpeg-min
+          path: publish/ffmpeg
+
+      - name: Check that FFmpeg starts and has every part the app needs
+        shell: pwsh
+        run: |
+          $ff = "publish/ffmpeg/ffmpeg.exe"
+          & $ff -hide_banner -version | Select-Object -First 1
+          if ($LASTEXITCODE -ne 0) { throw "ffmpeg.exe does not start" }
+          $have = (& $ff -hide_banner -filters 2>&1) + (& $ff -hide_banner -encoders 2>&1) | Out-String
+          foreach ($need in "ddagrab","gfxcapture","scale_d3d11","zoompan","overlay","h264_qsv","h264_nvenc","h264_amf","h264_mf","libopenh264","mp3_mf") {
+            if ($have -notmatch "\b$need\b") { throw "ffmpeg.exe has no $need" }
+          }
 
       - name: Publish ApnaRecorder (self-contained, no .NET install needed for users)
         shell: pwsh
@@ -31,9 +87,40 @@ jobs:
           dotnet publish src/ApnaRecorder/ApnaRecorder.csproj
           -c Release -r win-x64 --self-contained true
           -p:PublishSingleFile=true
-          -p:EnableCompressionInSingleFile=true
           -p:DebugType=none -p:DebugSymbols=false
           -o ./publish
+
+      # ---- Signing, part 1: the program itself, before it goes into the installer.
+      - name: Upload the program for signing
+        if: env.SIGN == 'true'
+        id: unsigned-app
+        uses: actions/upload-artifact@v4
+        with:
+          name: unsigned-app
+          path: publish/ApnaRecorder.exe
+
+      - name: Sign ApnaRecorder.exe (a maintainer must approve it on app.signpath.io)
+        if: env.SIGN == 'true'
+        uses: signpath/github-action-submit-signing-request@v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ApnaRecorder
+          signing-policy-slug: release-signing
+          artifact-configuration-slug: app
+          github-artifact-id: ${{ steps.unsigned-app.outputs.artifact-id }}
+          wait-for-completion: true
+          wait-for-completion-timeout-in-seconds: 7200
+          output-artifact-directory: signed-app
+          parameters: |
+            version: ${{ toJSON(steps.version.outputs.version) }}
+
+      - name: Use the signed program
+        if: env.SIGN == 'true'
+        shell: pwsh
+        run: |
+          Copy-Item signed-app/ApnaRecorder.exe publish/ApnaRecorder.exe -Force
+          if ((Get-AuthenticodeSignature publish/ApnaRecorder.exe).Status -ne "Valid") { throw "ApnaRecorder.exe is not signed" }
 
       - name: Add licence and readme to the package
         shell: pwsh
@@ -45,8 +132,40 @@ jobs:
         run: |
           $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
           if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress }
-          & $iscc installer\ApnaRecorder.iss
+          & $iscc "/DAppVersion=${{ steps.version.outputs.version }}" installer\ApnaRecorder.iss
           if ($LASTEXITCODE -ne 0) { throw "Inno Setup failed" }
+
+      # ---- Signing, part 2: the installer.
+      - name: Upload the installer for signing
+        if: env.SIGN == 'true'
+        id: unsigned-setup
+        uses: actions/upload-artifact@v4
+        with:
+          name: unsigned-setup
+          path: installer/Output/ApnaRecorder-Setup.exe
+
+      - name: Sign ApnaRecorder-Setup.exe (second approval)
+        if: env.SIGN == 'true'
+        uses: signpath/github-action-submit-signing-request@v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ApnaRecorder
+          signing-policy-slug: release-signing
+          artifact-configuration-slug: installer
+          github-artifact-id: ${{ steps.unsigned-setup.outputs.artifact-id }}
+          wait-for-completion: true
+          wait-for-completion-timeout-in-seconds: 7200
+          output-artifact-directory: signed-setup
+          parameters: |
+            version: ${{ toJSON(steps.version.outputs.version) }}
+
+      - name: Use the signed installer
+        if: env.SIGN == 'true'
+        shell: pwsh
+        run: |
+          Copy-Item signed-setup/ApnaRecorder-Setup.exe installer/Output/ApnaRecorder-Setup.exe -Force
+          if ((Get-AuthenticodeSignature installer/Output/ApnaRecorder-Setup.exe).Status -ne "Valid") { throw "The installer is not signed" }
 
       - name: Zip portable package
         shell: pwsh
@@ -57,6 +176,7 @@ jobs:
         run: |
           Get-Item installer/Output/ApnaRecorder-Setup.exe, ApnaRecorder-windows-x64.zip |
             ForEach-Object { "{0}: {1:N1} MB" -f $_.Name, ($_.Length / 1MB) }
+          Get-FileHash installer/Output/ApnaRecorder-Setup.exe -Algorithm SHA256 | Format-List
 
       - name: Upload installer artifact (small download for users)
         uses: actions/upload-artifact@v4
