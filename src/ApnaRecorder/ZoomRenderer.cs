@@ -19,9 +19,10 @@ public static class ZoomRenderer
 
     /// <param name="startView">Picture part visible when this video starts (full picture = not zoomed).</param>
     /// <param name="webcamBox">Webcam picture inside the video; it stays in place while the rest zooms.</param>
+    /// <param name="webcamVisible">Seconds during which the webcam picture was on. Null = always.</param>
     public static async Task<string> RenderAsync(string ffmpeg, string video, string workFolder, double duration,
         RectangleF startView, IReadOnlyList<ZoomStep> steps, RecordingSettings s, CaptureMethod method,
-        Rectangle? webcamBox, Action<double>? progress = null)
+        Rectangle? webcamBox, IReadOnlyList<(double From, double To)>? webcamVisible = null, Action<double>? progress = null)
     {
         var (w, h) = CaptureCommand.TargetSize(s);
         var full = new RectangleF(0, 0, w, h);
@@ -37,7 +38,7 @@ public static class ZoomRenderer
         async Task Render(Piece p, int number)
         {
             p.Rendered = Path.Combine(folder, $"zoomed{number}.mp4");
-            await RenderPieceAsync(ffmpeg, p, w, h, startView, steps, s, method, webcamBox,
+            await RenderPieceAsync(ffmpeg, p, w, h, startView, steps, s, method, webcamBox, webcamVisible ?? new[] { (0.0, duration) },
                 sec => progress?.Invoke(Math.Clamp((done + sec) / Math.Max(0.1, total), 0, 1)));
             done += p.End - p.Start;
         }
@@ -135,15 +136,19 @@ public static class ZoomRenderer
     // ------------------------------------------------------------ rendering
 
     private static async Task RenderPieceAsync(string ffmpeg, Piece piece, int w, int h, RectangleF startView,
-        IReadOnlyList<ZoomStep> steps, RecordingSettings s, CaptureMethod method, Rectangle? cam, Action<double> progress)
+        IReadOnlyList<ZoomStep> steps, RecordingSettings s, CaptureMethod method, Rectangle? cam,
+        IReadOnlyList<(double From, double To)> camVisible, Action<double> progress)
     {
         var graph = new StringBuilder();
         graph.Append($"[0:v]fps={s.Fps}");
         string zoom = $"zoompan=z='{w}/({Glide(startView, steps, piece, r => r.Width)})':" +
                       $"x='{Glide(startView, steps, piece, r => r.X)}':y='{Glide(startView, steps, piece, r => r.Y)}':" +
                       $"d=1:s={w}x{h}:fps={s.Fps}";
-        if (cam is { } c)
-            graph.Append($",split[full][camsrc];[camsrc]crop={c.Width}:{c.Height}:{c.X}:{c.Y}[cam];[full]{zoom}[z];[z][cam]overlay={c.X}:{c.Y}");
+        // Only while the camera was really on; otherwise a piece of the unzoomed screen would stick there.
+        var shown = camVisible.Where(v => v.To > piece.Start && v.From < piece.End).ToList();
+        if (cam is { } c && shown.Count > 0)
+            graph.Append($",split[full][camsrc];[camsrc]crop={c.Width}:{c.Height}:{c.X}:{c.Y}[cam];[full]{zoom}[z];[z][cam]overlay={c.X}:{c.Y}" +
+                         $":enable='{EnableDuring(shown, piece.Start)}'");
         else
             graph.Append("," + zoom);
         graph.Append($",format={Ffmpeg.InputPixelFormat(s.Encoder!)},{CaptureCommand.ColourTags(method)}[v]");
@@ -155,6 +160,9 @@ public static class ZoomRenderer
             $"-/filter_complex {Ffmpeg.Quote(graphFile)} -map \"[v]\" -fps_mode cfr -r {s.Fps} " +
             $"{CaptureCommand.EncoderArgs(s, w, h)}-an {Ffmpeg.Quote(piece.Rendered!)}", progress);
     }
+
+    private static string EnableDuring(List<(double From, double To)> times, double pieceStart) => Sum(times.Select(v =>
+        string.Create(CultureInfo.InvariantCulture, $"between(t,{v.From - pieceStart:0.###},{v.To - pieceStart:0.###})")).ToList(), 0, times.Count);
 
     /// <summary>
     /// One value over time: start value plus one soft step per zoom. Because the
