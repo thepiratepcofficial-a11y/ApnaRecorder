@@ -316,7 +316,7 @@ public sealed class EditorForm : Form
     }
 
     private void FitPreview() => _preview.PictureSize = new Size(
-        Math.Clamp(_picture.Width / 8 * 8, 320, 960), Math.Clamp(_picture.Height / 8 * 8, 180, 540));
+        Math.Clamp(_picture.Width / 8 * 8, 320, 1600), Math.Clamp(_picture.Height / 8 * 8, 180, 900));
 
     private void ShowFrame()
     {
