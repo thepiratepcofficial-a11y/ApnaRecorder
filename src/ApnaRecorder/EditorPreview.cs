@@ -8,7 +8,7 @@ namespace ApnaRecorder;
 /// <summary>Shows single frames and plays the edit with sound, both decoded by FFmpeg.</summary>
 public sealed class EditorPreview : IDisposable
 {
-    private const int PlayFps = 20;
+    private const int PlayFps = 30;
     private readonly string _ffmpeg;
     private readonly SynchronizationContext _ui = SynchronizationContext.Current!;
     private CancellationTokenSource? _playing;
