@@ -67,7 +67,7 @@ public sealed class ClickHighlighter : IDisposable
     private void ShowRing(Point center, Color color)
     {
         if (_rings.Count == 0) return;
-        (_rings.Find(r => !r.Visible) ?? _rings[0]).Play(center, color);
+        (_rings.Find(r => !r.IsPlaying) ?? _rings[0]).Play(center, color);
     }
 
     public void Dispose()
@@ -91,6 +91,7 @@ public sealed class ClickHighlighter : IDisposable
         {
             Size = new Size(Box, Box);
             CreateSurface(Size);
+            _ = Handle; // create the hidden window now, not at the first click
             _timer.Tick += (_, _) => Step();
         }
 
@@ -106,14 +107,22 @@ public sealed class ClickHighlighter : IDisposable
 
         protected override bool ShowWithoutActivation => true;
 
+        public bool IsPlaying { get; private set; }
+
+        // Shown and hidden by Windows directly. Form.Show would move the keyboard focus to the ring on
+        // every click, and a button that loses the focus while it is pressed forgets the click.
+        [DllImport("user32.dll")]
+        private static extern bool SetWindowPos(IntPtr window, IntPtr after, int x, int y, int w, int h, uint flags);
+        private const uint NoSize = 0x1, NoMove = 0x2, NoActivate = 0x10, ShowIt = 0x40, HideIt = 0x80;
+
         public void Play(Point center, Color color)
         {
             _color = color;
             _started = DateTime.UtcNow;
-            Bounds = new Rectangle(center.X - Box / 2, center.Y - Box / 2, Box, Box);
+            IsPlaying = true;
+            Location = new Point(center.X - Box / 2, center.Y - Box / 2);
             Step();
-            if (!Visible) Show();
-            Step();
+            SetWindowPos(Handle, new IntPtr(-1), Left, Top, Box, Box, NoActivate | ShowIt); // -1 = above all others
             _timer.Start();
         }
 
@@ -123,7 +132,8 @@ public sealed class ClickHighlighter : IDisposable
             if (age >= 1)
             {
                 _timer.Stop();
-                Hide();
+                IsPlaying = false;
+                SetWindowPos(Handle, IntPtr.Zero, 0, 0, 0, 0, NoSize | NoMove | NoActivate | HideIt);
                 return;
             }
             using (var g = Graphics.FromImage(Surface)) DrawRing(g, Box, _color, Math.Max(0, age));
