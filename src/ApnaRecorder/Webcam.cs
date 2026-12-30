@@ -1,7 +1,9 @@
 using System.Diagnostics;
 using System.Globalization;
 using System.IO.Pipes;
+using System.Runtime.InteropServices;
 using System.Text.RegularExpressions;
+using Microsoft.Win32.SafeHandles;
 
 namespace ApnaRecorder;
 
@@ -24,9 +26,11 @@ public sealed record CameraMode(string? VideoCodec, string? PixelFormat, int Wid
     /// range: for a fixed rate such as 30.00003 even a tiny rounding makes DirectShow refuse the
     /// whole mode, so the camera is left to use its own.
     /// </summary>
-    public IEnumerable<string> InputOptions()
+    /// <param name="fps">Frame rate of the recording: more pictures than that are of no use.</param>
+    public IEnumerable<string> InputOptions(int fps = 30)
     {
-        if (MaxFps - MinFps > 1 && MaxFps > 31 && MinFps <= 30) yield return $"{Format}-video_size {Width}x{Height} -framerate 30 ";
+        int wanted = fps >= 50 && MaxFps >= 60 ? 60 : 30;
+        if (MaxFps - MinFps > 1 && MaxFps > 31 && MinFps <= wanted) yield return $"{Format}-video_size {Width}x{Height} -framerate {wanted} ";
         yield return $"{Format}-video_size {Width}x{Height} ";
     }
 }
@@ -131,15 +135,16 @@ public static class Cameras
     /// Best mode for a small picture first: fluent, big enough, and not needlessly large,
     /// because every camera pixel costs processor time.
     /// </summary>
-    public static List<CameraMode> Ranked(IEnumerable<CameraMode> modes) => modes.OrderBy(Cost).ToList();
+    public static List<CameraMode> Ranked(IEnumerable<CameraMode> modes, int fps = 30) => modes.OrderBy(m => Cost(m, fps)).ToList();
 
-    public static double Cost(CameraMode m)
+    public static double Cost(CameraMode m, int fps = 30)
     {
         double cost = m.MaxFps >= 24 ? 0 : m.MaxFps >= 14 ? 40 : 100;           // jerky picture
         if (m.Height < 360) cost += 60 * (360 - m.Height) / 360.0;               // too blurry
         cost += m.Width * (double)m.Height / (1280 * 720) * 10;                  // work for USB and processor
         if (m.Width * 9 != m.Height * 16) cost += 3;                             // 16:9 fills the box without bars
-        if (m.MaxFps > 31) cost += 4;                                            // more frames than needed
+        if (fps < 50 && m.MaxFps > 31) cost += 4;                                // more frames than needed
+        if (fps >= 50 && m.MaxFps < 50) cost += 6;                               // a 60 fps recording gains from a 60 fps camera
         if (m.VideoCodec is not (null or "mjpeg")) cost += 30;                   // H.264 cameras start slowly
         return cost;
     }
@@ -163,6 +168,20 @@ public sealed class CameraFeed : IDisposable
     private readonly TaskCompletionSource<bool> _firstRound = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly Task _worker;
     private volatile byte[]? _latest;
+    private readonly int _fps;
+
+    // Pictures are written in turn into a few fixed buffers. A picture stays untouched for at least
+    // four more pictures, much longer than the pipe or the preview need to copy it.
+    private readonly byte[][] _raw, _finished;
+    private int _nextRaw, _nextFinished;
+    private readonly Size _rawSize;
+    private readonly int _reduce;
+
+    // The background effect runs on a thread of its own and always takes the newest picture: if the PC
+    // is too slow for every picture some are left out, but none can queue up and arrive late.
+    private readonly AutoResetEvent _effectWork = new(false);
+    private volatile byte[]? _waiting;
+    private string _how = "";
 
     /// <summary>What worked last time, so the next start is quick.</summary>
     private static readonly Dictionary<string, string> WorkingOptions = new();
@@ -177,11 +196,64 @@ public sealed class CameraFeed : IDisposable
     /// <summary>Newest picture, 4 bytes per pixel (blue, green, red, 255). Null while there is none.</summary>
     public byte[]? Latest => _latest;
 
-    public CameraFeed(string ffmpeg, CameraDevice device, Size size)
+    // The last pictures with the time each one belongs to. Pictures arrive a few milliseconds early or late;
+    // these times follow the even rhythm of the camera, so movements stay even in the video.
+    private readonly (byte[]? Picture, DateTime Time)[] _recent = new (byte[]?, DateTime)[4];
+    private double _period = 1 / 30.0; // seconds between two pictures of this camera
+
+    /// <summary>The picture that belongs to this moment. Null while the camera gives none.</summary>
+    public byte[]? At(DateTime moment)
     {
+        if (_latest is not { } newest) return null;
+        moment = moment.AddMilliseconds(-10); // room for a picture that comes a little late
+        lock (_finished)
+        {
+            foreach (var (picture, time) in _recent)
+                if (picture != null && time <= moment) return picture;
+        }
+        return newest;
+    }
+
+    private void Remember(byte[] picture)
+    {
+        var now = DateTime.UtcNow;
+        var (last, before) = _recent[0];
+        double gap = (now - before).TotalSeconds;
+        var time = now;
+        if (last != null && gap < _period * 1.6)
+        {
+            _period = Math.Clamp(_period + (gap - _period) * 0.05, 0.008, 0.2);
+            time = before.AddSeconds(_period + (gap - _period) * 0.1);
+        }
+        else if (last != null && gap < 0.2) _period += (gap - _period) * 0.2; // slower camera, or a picture was left out
+        Array.Copy(_recent, 0, _recent, 1, _recent.Length - 1);
+        _recent[0] = (picture, time);
+    }
+
+    /// <summary>A new picture is there. Comes on another thread; the picture is valid only for a moment, so copy it.</summary>
+    public event Action<byte[]>? Arrived;
+
+    /// <summary>Background of the picture. Can be changed at any time.</summary>
+    public CameraLook Look { get => _look; set => _look = value; }
+    private volatile CameraLook _look;
+
+    /// <summary>Set when the background cannot be blurred or replaced on this PC.</summary>
+    public string? EffectProblem { get; private set; }
+
+    public CameraFeed(string ffmpeg, CameraDevice device, Size size, CameraLook? look = null, int fps = 30)
+    {
+        _look = look ?? CameraLook.Original;
+        _fps = fps;
+        // Persons are found more reliably in a bigger picture, so a small one is read larger and reduced at the end.
+        _reduce = (PersonMask.Width + size.Width - 1) / size.Width;
+        _rawSize = new Size(size.Width * _reduce, size.Height * _reduce);
+        static byte[][] Buffers(Size s) => Enumerable.Range(0, 6).Select(_ => new byte[s.Width * s.Height * 4]).ToArray();
+        _raw = Buffers(_rawSize);
+        _finished = Buffers(size);
         _ffmpeg = ffmpeg;
         Device = device;
         Size = size;
+        new Thread(EffectLoop) { IsBackground = true, Name = "Camera background" }.Start();
         _worker = Task.Run(RunAsync);
     }
 
@@ -207,7 +279,7 @@ public sealed class CameraFeed : IDisposable
                 }
             }
             catch (Exception ex) { Error = ex.Message; }
-            _latest = null;
+            _waiting = _latest = null;
             if (_stop.IsCancellationRequested) return;
             State = delivered ? CameraState.Starting : CameraState.Failed; // delivered = it ran and then stopped (cable pulled)
             _firstRound.TrySetResult(false);
@@ -224,7 +296,7 @@ public sealed class CameraFeed : IDisposable
         {
             var (_, text) = await Ffmpeg.RunAsync(_ffmpeg,
                 $"-hide_banner -list_options true -f dshow -i video={Ffmpeg.Quote(Device.DirectShowId)}", TimeSpan.FromSeconds(10), _stop.Token);
-            foreach (var options in Cameras.Ranked(Cameras.ParseModes(text)).Take(5).SelectMany(m => m.InputOptions()).Append(""))
+            foreach (var options in Cameras.Ranked(Cameras.ParseModes(text), _fps).Take(5).SelectMany(m => m.InputOptions(_fps)).Append(""))
                 if (options != known) yield return options;
         }
         if (Device.MediaFoundationId != null && known != UseMediaFoundation) yield return UseMediaFoundation;
@@ -236,14 +308,15 @@ public sealed class CameraFeed : IDisposable
         using var process = new Process
         {
             StartInfo = Ffmpeg.StartInfo(_ffmpeg,
-                $"-hide_banner -loglevel error -nostdin -fflags nobuffer -rtbufsize 64M -f dshow {options}-i video={Ffmpeg.Quote(Device.DirectShowId!)} " +
-                $"-an -vf scale={Size.Width}:{Size.Height}:force_original_aspect_ratio=decrease:flags=bilinear," +
-                $"pad={Size.Width}:{Size.Height}:(ow-iw)/2:(oh-ih)/2,setsar=1,format=bgra -fps_mode passthrough -f rawvideo pipe:1")
+                $"-hide_banner -loglevel error -nostdin -fflags nobuffer -flags low_delay -threads 1 -rtbufsize 64M -f dshow {options}-i video={Ffmpeg.Quote(Device.DirectShowId!)} " +
+                $"-an -vf scale={_rawSize.Width}:{_rawSize.Height}:force_original_aspect_ratio=decrease:flags=bilinear," +
+                $"pad={_rawSize.Width}:{_rawSize.Height}:(ow-iw)/2:(oh-ih)/2,setsar=1,format=bgra -fps_mode passthrough -f rawvideo pipe:1")
         };
         var log = new System.Text.StringBuilder();
         process.ErrorDataReceived += (_, e) => { if (e.Data != null) lock (log) if (log.Length < 2000) log.AppendLine(e.Data); };
         process.Start();
         SystemInterop.DisablePowerThrottling(process);
+        try { process.PriorityClass = ProcessPriorityClass.AboveNormal; } catch { /* keep default */ } // little work, but on time
         process.BeginErrorReadLine();
         bool any = false;
         using var watch = CancellationTokenSource.CreateLinkedTokenSource(_stop.Token);
@@ -254,7 +327,7 @@ public sealed class CameraFeed : IDisposable
             var stream = process.StandardOutput.BaseStream;
             while (true)
             {
-                var picture = new byte[Size.Width * Size.Height * 4];
+                var picture = _raw[_nextRaw++ % _raw.Length];
                 int got = 0;
                 while (got < picture.Length)
                 {
@@ -283,7 +356,7 @@ public sealed class CameraFeed : IDisposable
             bool any = false;
             try
             {
-                MediaFoundationCamera.Play(Device.MediaFoundationId!, Size, picture =>
+                MediaFoundationCamera.Play(Device.MediaFoundationId!, _rawSize, picture =>
                 {
                     any = true;
                     Show(picture, "Media Foundation");
@@ -297,32 +370,106 @@ public sealed class CameraFeed : IDisposable
 
     private void Show(byte[] picture, string how)
     {
+        _how = how;
+        if (_look.Background == CameraBackground.Original) Publish(picture);
+        else
+        {
+            _waiting = picture;
+            _effectWork.Set();
+        }
+    }
+
+    private void EffectLoop()
+    {
+        CameraEffect? effect = null; // the person finder is only loaded when it is needed
+        byte[]? changed = null;
+        try
+        {
+            while (true)
+            {
+                if (!_effectWork.WaitOne(500)) effect?.Reset();
+                if (_stop.IsCancellationRequested) return;
+                var picture = Interlocked.Exchange(ref _waiting, null);
+                var look = _look;
+                if (picture == null || look.Background == CameraBackground.Original) continue;
+                effect ??= new CameraEffect();
+                changed ??= new byte[picture.Length];
+                effect.Apply(picture, changed, _rawSize, look);
+                EffectProblem = effect.Problem;
+                Publish(changed);
+            }
+        }
+        catch (Exception ex) { EffectProblem = ex.Message; } // no picture is better than one with the room in it
+    }
+
+    private void Publish(byte[] large)
+    {
         if (_stop.IsCancellationRequested) return;
-        _latest = picture;
+        byte[] picture;
+        lock (_finished) // the background may just have been switched on or off
+        {
+            picture = _finished[_nextFinished++ % _finished.Length];
+            Reduce(large, picture, Size, _reduce);
+            Remember(picture);
+            _latest = picture;
+        }
+        try { Arrived?.Invoke(picture); } catch { /* the preview was just closed */ }
         if (State == CameraState.Running) return;
-        Description = how;
+        Description = _how;
         Error = "";
         State = CameraState.Running;
         _firstRound.TrySetResult(true);
+    }
+
+    /// <summary>Every pixel becomes the average of <paramref name="by"/> x <paramref name="by"/> pixels.</summary>
+    public static void Reduce(byte[] from, byte[] to, Size size, int by)
+    {
+        if (by == 1) { Buffer.BlockCopy(from, 0, to, 0, to.Length); return; }
+        int line = size.Width * by * 4, half = by * by / 2;
+        for (int y = 0, i = 0; y < size.Height; y++)
+            for (int x = 0; x < size.Width; x++)
+                for (int c = 0; c < 4; c++, i++)
+                {
+                    int sum = half;
+                    for (int dy = 0; dy < by; dy++)
+                        for (int dx = 0; dx < by; dx++)
+                            sum += from[(y * by + dy) * line + (x * by + dx) * 4 + c];
+                    to[i] = (byte)(sum / (by * by));
+                }
     }
 
     /// <summary>Lets the camera go (its light turns off) before returning, so it can be opened again at once.</summary>
     public void Dispose()
     {
         _stop.Cancel();
+        _effectWork.Set();
         _latest = null;
         try { _worker.Wait(3000); } catch { /* stopped */ }
     }
 }
 
 /// <summary>
-/// Hands the camera picture to the recording FFmpeg through a named pipe, 25 times
-/// a second by the clock. While there is no camera picture it sends an invisible one, so FFmpeg
+/// Hands the camera picture to the recording FFmpeg through a named pipe, at a fixed rate
+/// by the clock. While there is no camera picture it sends an invisible one, so FFmpeg
 /// never waits for the camera.
+///
+/// A camera picture reaches the app some time after the moment it shows. The screen picture and
+/// the sound have no such delay, so lips would move after the voice. Therefore every picture is
+/// put into the video <see cref="CameraDelay"/> earlier than it arrived. FFmpeg holds the screen
+/// pictures back for that short time; nothing is lost.
 /// </summary>
 public sealed class CameraPipe : IDisposable
 {
-    public const int Fps = 25;
+    /// <summary>
+    /// Usual time from the movement to the finished picture in the app: exposure and USB about 50 ms,
+    /// plus the age of the newest picture (half a frame), 10 ms reserve and the background effect.
+    /// </summary>
+    public static readonly TimeSpan CameraDelay = TimeSpan.FromMilliseconds(110);
+
+    /// <summary>Pictures per second in the pipe: twice the video, so each video picture gets a fresh one.</summary>
+    public static int Rate(int videoFps) => Math.Min(60, videoFps * 2);
+
+    private readonly int _rate;
     private readonly NamedPipeServerStream _pipe;
     private readonly CancellationTokenSource _stop = new();
     private readonly byte[] _blank;
@@ -332,17 +479,18 @@ public sealed class CameraPipe : IDisposable
     /// <summary>When the camera was visible, in seconds of the video.</summary>
     public List<(double From, double To)> Visible { get; } = new();
 
-    /// <param name="picture">Newest camera picture or null.</param>
+    /// <param name="picture">Gives the camera picture of a moment, or null.</param>
     /// <param name="videoStart">Clock time of the first video frame, null while unknown.</param>
-    public CameraPipe(Size size, Func<byte[]?> picture, Func<DateTime?> videoStart)
+    public CameraPipe(Size size, int videoFps, Func<DateTime, byte[]?> picture, Func<DateTime?> videoStart)
     {
+        _rate = Rate(videoFps);
         _blank = new byte[size.Width * size.Height * 4];
         _pipe = new NamedPipeServerStream(Name, PipeDirection.Out, 1, PipeTransmissionMode.Byte,
             PipeOptions.Asynchronous, 0, _blank.Length * 2);
         _ = Task.Run(() => FeedAsync(picture, videoStart));
     }
 
-    private async Task FeedAsync(Func<byte[]?> newest, Func<DateTime?> videoStart)
+    private async Task FeedAsync(Func<DateTime, byte[]?> pictureAt, Func<DateTime?> videoStart)
     {
         try
         {
@@ -350,13 +498,15 @@ public sealed class CameraPipe : IDisposable
             // FFmpeg reports the first screen picture before it opens this pipe.
             for (int i = 0; i < 50 && videoStart() == null; i++) await Task.Delay(10, _stop.Token);
             var start = videoStart() ?? DateTime.UtcNow;
+            using var timer = new FineTimer();
             for (long n = 0; ; n++)
             {
-                // One picture ahead, so the screen picture never has to wait for this one.
-                var wait = start.AddSeconds((n - 1) / (double)Fps) - DateTime.UtcNow;
-                if (wait > TimeSpan.Zero) await Task.Delay(wait, _stop.Token);
-                var picture = wait < TimeSpan.FromMilliseconds(-300) ? null : newest(); // catching up with the start
-                if (picture != null) MarkVisible(n / (double)Fps);
+                var moment = start.AddSeconds(n / (double)_rate) + CameraDelay;
+                var wait = moment - DateTime.UtcNow;
+                // The very first picture goes at once: FFmpeg does not continue with the screen before it has one.
+                if (n > 0 && wait > TimeSpan.Zero) await timer.WaitAsync(wait, _stop.Token);
+                var picture = wait < TimeSpan.FromMilliseconds(-300) ? null : pictureAt(moment); // catching up with the start
+                if (picture != null) MarkVisible(n / (double)_rate);
                 await _pipe.WriteAsync(picture ?? _blank, _stop.Token);
             }
         }
@@ -367,7 +517,7 @@ public sealed class CameraPipe : IDisposable
     {
         lock (Visible)
         {
-            double end = second + 1.0 / Fps;
+            double end = second + 1.0 / _rate;
             if (Visible.Count > 0 && second - Visible[^1].To < 0.3) Visible[^1] = (Visible[^1].From, end);
             else Visible.Add((second, end));
         }
@@ -378,4 +528,45 @@ public sealed class CameraPipe : IDisposable
         _stop.Cancel();
         _pipe.Dispose();
     }
+}
+
+/// <summary>
+/// Waits to about a millisecond. The normal Windows timer ticks only every 15.6 ms, which is
+/// as long as a whole picture at 60 pictures per second.
+/// </summary>
+internal sealed class FineTimer : IDisposable
+{
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern SafeWaitHandle CreateWaitableTimerExW(IntPtr security, IntPtr name, uint flags, uint access);
+    [DllImport("kernel32.dll")]
+    private static extern bool SetWaitableTimer(SafeWaitHandle timer, ref long due, int period, IntPtr routine, IntPtr argument, bool resume);
+
+    private sealed class Handle : WaitHandle { }
+    private readonly Handle? _timer;
+
+    public FineTimer()
+    {
+        try
+        {
+            var timer = CreateWaitableTimerExW(IntPtr.Zero, IntPtr.Zero, 0x2, 0x1F0003); // high resolution, Windows 10 1803 or newer
+            if (!timer.IsInvalid) _timer = new Handle { SafeWaitHandle = timer };
+        }
+        catch { /* the normal timer is used */ }
+    }
+
+    public async Task WaitAsync(TimeSpan time, CancellationToken stop)
+    {
+        long due = -Math.Max(1, time.Ticks); // negative = from now on
+        if (_timer == null || !SetWaitableTimer(_timer.SafeWaitHandle, ref due, 0, IntPtr.Zero, IntPtr.Zero, false))
+        {
+            await Task.Delay(time, stop);
+            return;
+        }
+        var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var wait = ThreadPool.RegisterWaitForSingleObject(_timer, (_, _) => done.TrySetResult(), null, 1000, true);
+        try { await done.Task; } finally { wait.Unregister(null); }
+        stop.ThrowIfCancellationRequested();
+    }
+
+    public void Dispose() => _timer?.Dispose();
 }
