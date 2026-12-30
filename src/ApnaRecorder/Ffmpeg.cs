@@ -137,9 +137,10 @@ public static class Ffmpeg
     /// <summary>Runs FFmpeg to completion, returns exit code and combined output (for error messages).</summary>
     /// <param name="progress">Gets the finished video time in seconds; needs "-progress pipe:1" in the arguments.</param>
     public static async Task<(int ExitCode, string Output)> RunAsync(
-        string ffmpegPath, string arguments, TimeSpan timeout, CancellationToken ct = default, Action<double>? progress = null)
+        string ffmpegPath, string arguments, TimeSpan timeout, CancellationToken ct = default, Action<double>? progress = null, string? folder = null)
     {
         using var process = new Process { StartInfo = StartInfo(ffmpegPath, arguments) };
+        if (folder != null) process.StartInfo.WorkingDirectory = folder;
         var output = new StringBuilder();
         process.OutputDataReceived += (_, e) =>
         {
@@ -181,7 +182,7 @@ public static class Ffmpeg
         try
         {
             var s = settings.Clone();
-            s.WebcamEnabled = false;
+            s.WebcamPipeName = null; // same screen command as with a webcam, only without its picture
             var (exit, log) = await RunAsync(ffmpegPath, CaptureCommand.Build(s, method, file, seconds: 0.4),
                 TimeSpan.FromSeconds(12), default, _ => { });
             bool ok = exit == 0 && File.Exists(file) && new FileInfo(file).Length > 1000;
