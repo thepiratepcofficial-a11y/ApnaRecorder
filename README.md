@@ -34,18 +34,21 @@ not built yet.
 | Settings remembered (folder, quality, audio choices) | Stage 1 |
 | Auto monitor-following (recording follows your mouse to another monitor) | Roadmap — Stage 2 |
 | Mouse click highlight: small smooth ring, red = left click, blue = right click | Stage 1 |
-| Zoom in/out during recording (Ctrl+Shift+Z, 1.5x/2x/3x, centered on mouse, optional follow) for big screens | Stage 1 (brief switch moment; smooth animated zoom in Stage 3) |
+| Smooth zoom in/out (Ctrl+Shift+Z, 1.5x/2x/3x, centered on mouse, optional follow). The recording is never interrupted; the glide is added when you press Stop | v0.6.0 |
 | Auto-minimize on start, tray icon, vertical side bar with timer + Pause/Zoom/Cam/Stop (hidden from the recording) | v0.3.0 |
 | Webcam picture-in-picture in the same video, on/off during recording, auto-detect + test | v0.3.0 |
 | Microphone and speaker auto-detect with one-click tests | v0.3.0 |
 | Smooth GPU capture (Desktop Duplication) with GDI fallback - smooth mouse, low CPU | v0.4.0 |
 | Gentle 1.5x zoom default + live zoom preview magnifier before recording | v0.4.0 |
-| On-screen drawing (pen/line/box/oval, colours, undo/clear) from the side bar | v0.5.0 |
+| On-screen drawing (Ctrl+Shift+D): pen, highlight marker, line, arrow, box, oval, text, eraser, 4 thicknesses, 7 colours, undo/clear, mouse mode | v0.6.0 |
 | Side bar icons + animated mic/speaker level bars | v0.5.0 |
-| Faster capture engine (Windows Graphics Capture / Desktop Duplication) for high fps and games | Roadmap — Stage 3 |
+| Scaling and colour conversion on the graphics chip, Windows Graphics Capture for single windows (Windows 11) | v0.6.0 |
+| "Check my PC": test recording that measures smoothness and picks the best capture method | v0.6.0 |
+| Microphone/webcam appear by themselves when connected; "Detect devices" explains what is wrong | v0.6.0 |
 | H.265 / AV1 options where hardware supports them | Roadmap — Stage 3 |
-| Installer (Inno Setup script included) + free code signing | Roadmap — Stage 4 |
-| Built-in basic editor: trim, cut, merge, extract audio, export MP4 | Roadmap — Stage 5 |
+| Installer (Inno Setup script included) | v0.5.0 |
+| Free code signing | Prepared, see [docs/CODE-SIGNING.md](docs/CODE-SIGNING.md) |
+| Built-in basic editor: trim, remove parts, merge, extract audio, change size/quality, export MP4 | v0.6.0 |
 | Keyboard keystroke display | Considered only as an opt-in tutorial aid; passwords/sensitive input are never recorded |
 
 ## Download and use
@@ -64,7 +67,7 @@ click **More info → Run anyway**. This is normal for new open-source apps.
 
 ## Build it yourself (free)
 
-Needs the free [.NET 8 SDK](https://dotnet.microsoft.com/download):
+Needs the free [.NET 10 SDK](https://dotnet.microsoft.com/download):
 
 ```powershell
 git clone <this-repo>
@@ -72,15 +75,17 @@ cd ApnaRecorder
 ./scripts/build.ps1
 ```
 
-That publishes the app, downloads the LGPL FFmpeg build into `publish\ffmpeg`,
-and creates `ApnaRecorder-windows-x64.zip`. Every push also builds the same
-zip automatically on GitHub Actions (`.github/workflows/build.yml`), and
+That publishes the app, downloads a ready-made LGPL FFmpeg build into `publish\ffmpeg`,
+and creates `ApnaRecorder-windows-x64.zip`. Released versions use a much smaller
+FFmpeg that is built from source by `scripts/build-ffmpeg-min.sh`. Every push builds
+everything automatically on GitHub Actions (`.github/workflows/build.yml`), and
 pushing a tag like `v0.1.0` publishes it as a GitHub Release.
 
 ## How it works
 
-- **App:** C# / .NET 8 / WinForms — small, fast, no background services.
-- **Video:** FFmpeg `gdigrab` capture → H.264 hardware encoder when available
+- **App:** C# / .NET 10 / WinForms — small, fast, no background services.
+- **Video:** FFmpeg Desktop Duplication / Windows Graphics Capture (GDI as the last
+  fallback) → H.264 hardware encoder when available
   (auto-probed by actually test-encoding), OpenH264 software fallback.
 - **Audio:** NAudio WASAPI — microphone capture + loopback system audio,
   silence-padded so quiet parts never drift out of sync, mixed with your
@@ -88,6 +93,20 @@ pushing a tag like `v0.1.0` publishes it as a GitHub Release.
 - **Pause:** closes the current segment and starts a new one; segments join
   losslessly on stop.
 - Full design, trade-offs and stage plan: [ARCHITECTURE.md](ARCHITECTURE.md).
+
+## Code signing policy
+
+Releases are not signed yet. The project is preparing to use the free programme for open
+source: code signing provided by [SignPath.io](https://signpath.io), certificate by
+[SignPath Foundation](https://signpath.org).
+
+- Committers, reviewers and approvers: [thepiratepcofficial-a11y](https://github.com/thepiratepcofficial-a11y)
+- Every release is built from this repository by GitHub Actions and approved by hand.
+
+## Privacy
+
+ApnaRecorder does not connect to the internet and sends no information to other systems.
+Recordings and settings stay on your PC. The bundled FFmpeg is built without network support.
 
 ## Licence
 
