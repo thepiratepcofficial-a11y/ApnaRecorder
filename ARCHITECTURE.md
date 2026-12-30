@@ -43,8 +43,22 @@ no pixel work on the CPU.
 `CameraFeed` runs the camera apart from the screen recording and always holds the newest picture.
 It reads the camera's real modes, tries the best ones through DirectShow (a small second FFmpeg), then the
 camera's default, then Media Foundation (`MediaFoundationCamera`; FFmpeg has no Media Foundation camera input).
-`CameraPipe` gives the recording FFmpeg a picture 25 times a second through a named pipe, an invisible one while
-there is no camera. So a busy, slow or unplugged camera cannot block the recording.
+`CameraPipe` gives the recording FFmpeg pictures through a named pipe at twice the video frame rate (at most 60), an
+invisible one while there is no camera. So a busy, slow or unplugged camera cannot block the recording.
+
+**Delay.** A camera picture arrives later than the movement it shows (exposure, USB, decoding), screen and sound do
+not. `CameraPipe.CameraDelay` (110 ms) puts each picture that much earlier into the video; FFmpeg holds the screen
+pictures back meanwhile. They wait in normal memory: with a webcam `scale_d3d11` and `hwdownload` run inside the
+capture source, because ddagrab owns only 8 GPU pictures and would stop when all of them wait. `CameraFeed.At` evens
+out arrival jitter so no picture is shown twice or skipped.
+
+**Background.** `CameraEffect` finds the person with `PersonMask` (Google's selfie segmentation network, 216 KB
+resource `person.model`, own SIMD code, no AI library), then blurs or colours the rest. It runs on its own
+thread and always takes the newest picture. If it ever fails the whole picture is covered, never the plain room shown.
+`scripts/convert-person-model.py` made `person.model` from the original file.
+
+**Preview.** `CameraWindow` gets the same finished pictures as the pipe (`RecorderEngine.CameraPicture`), so preview and
+video cannot differ. It is a `FloatingPanel`: no focus, excluded from capture. Nothing is mirrored anywhere.
 
 ### Panels and focus
 
