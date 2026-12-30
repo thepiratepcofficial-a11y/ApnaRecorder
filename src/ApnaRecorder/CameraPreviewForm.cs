@@ -3,7 +3,7 @@ using System.Runtime.InteropServices;
 
 namespace ApnaRecorder;
 
-/// <summary>"Test webcam": shows the live camera picture. Not visible in recordings.</summary>
+/// <summary>"Test webcam": shows the live camera picture with the chosen background, as it will be in the video. Not visible in recordings.</summary>
 public sealed class CameraPreviewForm : Form
 {
     private static readonly Size Picture = new(640, 360);
@@ -16,7 +16,7 @@ public sealed class CameraPreviewForm : Form
 
     [DllImport("user32.dll")] private static extern bool SetWindowDisplayAffinity(IntPtr window, uint affinity);
 
-    public CameraPreviewForm(string ffmpeg, CameraDevice device)
+    public CameraPreviewForm(string ffmpeg, CameraDevice device, CameraLook look)
     {
         Text = "Webcam preview - " + device.Name;
         Font = new Font("Segoe UI", 10);
@@ -37,15 +37,19 @@ public sealed class CameraPreviewForm : Form
         Controls.Add(bottom);
         _view.Image = _bitmap;
         _text.Text = "Starting the camera...";
-        _feed = new CameraFeed(ffmpeg, device, Picture);
+        _feed = new CameraFeed(ffmpeg, device, Picture, look);
         _timer.Tick += (_, _) => RefreshPicture();
         _timer.Start();
     }
+
+    public void SetLook(CameraLook look) => _feed.Look = look;
 
     private void RefreshPicture()
     {
         _text.Text = _feed.State switch
         {
+            CameraState.Running when _feed.EffectProblem is { } problem && _feed.Look.Background != CameraBackground.Original =>
+                "The background cannot be changed on this PC: " + problem,
             CameraState.Running => "Camera works. (" + _feed.Description + ")",
             CameraState.Failed => Cameras.ProblemText(_feed.Error) + " Trying again...",
             _ => "Starting the camera..."
