@@ -136,10 +136,15 @@ public sealed class OverlayBar : Form
         _timer.Text = t.TotalHours >= 1
             ? $"{(int)t.TotalHours}:{t.Minutes:00}:{t.Seconds:00}"
             : $"{t.Minutes:00}:{t.Seconds:00}";
-        _dot.Text = paused ? "❚❚ PAUSED" : "● REC";
-        _dot.ForeColor = paused ? Color.Orange : Color.Red;
+        _dot.Text = paused ? "❚❚ PAUSED" : _slow ? "● PC SLOW" : "● REC";
+        _dot.ForeColor = paused || _slow ? Color.Orange : Color.Red;
         _pause.Text = paused ? "▶ Resume" : "⏸ Pause";
     }
+
+    private bool _slow;
+
+    /// <summary>Tells the user during recording that the PC cannot keep up (settings are never changed silently).</summary>
+    public void SetSlow(bool slow) => _slow = slow;
 
     public void SetZoom(bool zoomed) => _zoom.Text = zoomed ? "🔍 Out" : "🔍 Zoom";
 
