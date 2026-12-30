@@ -5,23 +5,23 @@ namespace ApnaRecorder;
 
 /// <summary>
 /// Small vertical control panel at the right edge while recording: time, sound
-/// levels, Pause/Resume, Zoom, Webcam, Draw, Stop. Not visible in the video. Can
+/// levels, Pause/Resume, Zoom, Webcam (with a slim button for its preview), Draw, Stop. Not visible in the video. Can
 /// be dragged by its upper part.
 /// </summary>
 public sealed class OverlayBar : FloatingPanel
 {
     public enum Cam { Off, Starting, On, Failed }
 
-    private const float ButtonWidth = 56, ButtonHeight = 46, Edge = 5, FirstButton = 74;
+    private const float ButtonWidth = 56, ButtonHeight = 46, SlimHeight = 22, Edge = 5, FirstButton = 74;
 
     private string _time = "00:00";
-    private bool _paused, _slow, _zoomed, _drawing;
+    private bool _paused, _slow, _zoomed, _drawing, _view = true;
     private Cam _cam = Cam.Off;
     private float _mic, _speaker;
 
-    public event Action? PauseClicked, ZoomClicked, CamClicked, DrawClicked, StopClicked;
+    public event Action? PauseClicked, ZoomClicked, CamClicked, ViewClicked, DrawClicked, StopClicked;
 
-    protected override SizeF DesignSize => new(ButtonWidth + 2 * Edge, FirstButton + 5 * (ButtonHeight + 4) + 1);
+    protected override SizeF DesignSize => new(ButtonWidth + 2 * Edge, FirstButton + 5 * (ButtonHeight + 4) + SlimHeight + 4 + 1);
 
     protected override Point Home(Rectangle area, Size size, int margin) =>
         new(area.Right - size.Width - margin, area.Top + Math.Max(margin, (area.Height - size.Height) / 3));
@@ -47,6 +47,13 @@ public sealed class OverlayBar : FloatingPanel
         Add(() => _zoomed ? "Zoom ON" : "Zoom", (g, c) => ZoomIcon(g, c, _zoomed), () => _zoomed ? Green : Normal, () => ZoomClicked?.Invoke());
         Add(() => _cam switch { Cam.On => "Cam ON", Cam.Starting => "Wait...", Cam.Failed => "No cam", _ => "Cam" }, CamIcon,
             () => _cam switch { Cam.On => Green, Cam.Starting => Orange, Cam.Failed => Danger, _ => Normal }, () => CamClicked?.Invoke());
+        Buttons.Add(new PanelButton
+        {
+            Bounds = new RectangleF(Edge, y, ButtonWidth, SlimHeight), Click = () => ViewClicked?.Invoke(),
+            Back = () => _view && _cam == Cam.On ? Green : Normal,
+            Draw = (g, r) => DrawText(g, _view ? "View ON" : "View", r, 10.5f, _cam == Cam.On ? Color.White : Color.Gray)
+        });
+        y += SlimHeight + 4;
         Add(() => _drawing ? "Draw ON" : "Draw", PencilIcon, () => _drawing ? Green : Normal, () => DrawClicked?.Invoke());
         Add(() => "Stop", StopIcon, () => Danger, () => StopClicked?.Invoke());
     }
@@ -124,6 +131,8 @@ public sealed class OverlayBar : FloatingPanel
     public void SetSlow(bool slow) => Set(ref _slow, slow);
     public void SetZoom(bool zoomed) { Set(ref _zoomed, zoomed); Update(); }
     public void SetDraw(bool on) => Set(ref _drawing, on);
+    /// <summary>Is the live webcam picture shown on the screen?</summary>
+    public void SetView(bool on) => Set(ref _view, on);
     public void SetCam(Cam state) => Set(ref _cam, state);
 
     public void SetLevels(float mic, float speaker)
