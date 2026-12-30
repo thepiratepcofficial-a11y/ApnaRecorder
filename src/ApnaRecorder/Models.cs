@@ -72,11 +72,10 @@ public sealed class RecordingSettings
     /// <summary>Show the webcam in a small picture-in-picture box (bottom-right).</summary>
     public bool WebcamEnabled { get; set; }
 
-    /// <summary>DirectShow webcam name, e.g. "Integrated Camera".</summary>
-    public string? WebcamDeviceName { get; set; }
+    public CameraDevice? Webcam { get; set; }
 
-    /// <summary>Size and frame rate this webcam really accepts, found by a short test.</summary>
-    public string WebcamInputOptions { get; set; } = "";
+    /// <summary>Named pipe that delivers the camera pictures, see <see cref="CameraPipe"/>.</summary>
+    public string? WebcamPipeName { get; set; }
 
     public string OutputFolder { get; set; } =
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyVideos), "ApnaRecorder");
