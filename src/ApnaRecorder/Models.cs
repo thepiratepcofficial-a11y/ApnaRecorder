@@ -25,8 +25,15 @@ public sealed class RecordingSettings
     /// <summary>Screen area for Monitor / AllMonitors / Region, in physical pixels.</summary>
     public Rectangle Area { get; set; }
 
-    /// <summary>Monitor number (0 = first) for the fast Desktop Duplication capture.</summary>
+    /// <summary>Monitor number for Desktop Duplication, -1 when it cannot capture this monitor.</summary>
     public int MonitorIndex { get; set; }
+
+    /// <summary>Position of that monitor on the desktop, and its Windows handle.</summary>
+    public Rectangle MonitorBounds { get; set; }
+    public IntPtr MonitorHandle { get; set; }
+
+    /// <summary>Capture method that won the smoothness test on this PC (Auto = not tested yet).</summary>
+    public CaptureMethod PreferredMethod { get; set; } = CaptureMethod.Auto;
 
     /// <summary>Window handle for CaptureKind.Window.</summary>
     public IntPtr WindowHandle { get; set; }
@@ -67,6 +74,9 @@ public sealed class RecordingSettings
 
     /// <summary>DirectShow webcam name, e.g. "Integrated Camera".</summary>
     public string? WebcamDeviceName { get; set; }
+
+    /// <summary>Size and frame rate this webcam really accepts, found by a short test.</summary>
+    public string WebcamInputOptions { get; set; } = "";
 
     public string OutputFolder { get; set; } =
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyVideos), "ApnaRecorder");
