@@ -1,0 +1,184 @@
+using System.Globalization;
+using System.Text;
+
+namespace ApnaRecorder;
+
+/// <summary>
+/// The ways a picture can travel from the screen to the H.264 encoder,
+/// lightest first. <see cref="Auto"/> means "use the first one that works".
+/// </summary>
+public enum CaptureMethod
+{
+    Auto,
+    GpuDirect,   // Desktop Duplication -> GPU scale/convert -> encoder, nothing touches the CPU
+    GpuCopy,     // same, but the small NV12 picture is copied once (Quick Sync needs this)
+    WgcCopy,     // Windows.Graphics.Capture instead of Desktop Duplication (Windows 11, single windows)
+    CpuConvert,  // full BGRA picture is copied and converted on the CPU
+    Gdi          // old GDI capture, works everywhere, heaviest
+}
+
+/// <summary>Builds the FFmpeg command line for one capture segment.</summary>
+public static class CaptureCommand
+{
+    // Prints the clock time of the first captured frame to the log, so audio can be
+    // lined up exactly. Print level 16 = "error", because the log level is "error".
+    private const string FirstFrameClock = "setpts='if(eq(N,0),PTS+0*print(time(0),16),PTS)'";
+
+    // The GPU video processor writes BT.601 limited range; swscale is told to write BT.709.
+    private const string GpuColour = "setparams=range=tv:colorspace=smpte170m:color_primaries=bt709:color_trc=bt709,setsar=1";
+    private const string CpuColour = "setparams=range=tv:colorspace=bt709:color_primaries=bt709:color_trc=bt709,setsar=1";
+
+    public static string FriendlyName(CaptureMethod method) => method switch
+    {
+        CaptureMethod.GpuDirect => "GPU only (fastest)",
+        CaptureMethod.GpuCopy => "GPU capture and colour conversion",
+        CaptureMethod.WgcCopy => "Windows Graphics Capture (GPU)",
+        CaptureMethod.CpuConvert => "GPU capture, CPU conversion (heavier)",
+        CaptureMethod.Gdi => "GDI capture (slowest)",
+        _ => "automatic"
+    };
+
+    /// <summary>Methods worth trying for these settings, best first. Never empty.</summary>
+    public static List<CaptureMethod> Candidates(RecordingSettings s)
+    {
+        var list = new List<CaptureMethod>();
+        bool win11 = Environment.OSVersion.Version.Build >= 22000; // older Windows draws a yellow border
+        bool oneMonitor = s.Kind is CaptureKind.Monitor or CaptureKind.Region;
+        if (oneMonitor && s.MonitorIndex >= 0)
+        {
+            if (Ffmpeg.AcceptsGpuFrames(s.Encoder!) && !s.WebcamEnabled) list.Add(CaptureMethod.GpuDirect);
+            list.Add(CaptureMethod.GpuCopy);
+        }
+        if (win11 && s.Kind != CaptureKind.AllMonitors) list.Add(CaptureMethod.WgcCopy);
+        if (oneMonitor && s.MonitorIndex >= 0) list.Add(CaptureMethod.CpuConvert);
+        list.Add(CaptureMethod.Gdi);
+        return list;
+    }
+
+    /// <param name="seconds">Stop by itself after this long (used by probes and the smoothness test).</param>
+    public static string Build(RecordingSettings s, CaptureMethod method, string outputPath, double? seconds = null)
+    {
+        var (w, h) = TargetSize(s);
+        string pix = Ffmpeg.InputPixelFormat(s.Encoder!);
+        var sb = new StringBuilder("-hide_banner -loglevel error -nostats -progress pipe:1 -y ");
+        AppendScreenInput(sb, s, method, w, h);
+
+        string cpuConvert = $"scale={w}:{h}:flags=bilinear:out_color_matrix=bt709:out_range=tv,format={pix},{CpuColour}";
+        string gpuConvert = $"scale_d3d11=width={w}:height={h}:format=nv12";
+        string chain = FirstFrameClock + "," + method switch
+        {
+            CaptureMethod.GpuDirect => $"{gpuConvert},{GpuColour}",
+            CaptureMethod.GpuCopy => $"{gpuConvert},hwdownload,format=nv12,{GpuColour},format={pix}",
+            // Windows delivers frames at the monitor rate; keep only the ones we need before converting.
+            CaptureMethod.WgcCopy => $"fps={s.Fps},{gpuConvert},hwdownload,format=nv12,{GpuColour},format={pix}",
+            CaptureMethod.CpuConvert => $"hwdownload,format=bgra,{cpuConvert}",
+            _ => cpuConvert
+        };
+
+        if (s.WebcamEnabled && !string.IsNullOrEmpty(s.WebcamDeviceName))
+        {
+            var cam = WebcamBox(w, h);
+            sb.Append($"-thread_queue_size 64 -rtbufsize 64M -f dshow {s.WebcamInputOptions} -i video={Ffmpeg.Quote(s.WebcamDeviceName)} ");
+            sb.Append($"-filter_complex \"[0:v]{chain}[bg];" +
+                      $"[1:v]scale={cam.Width}:{cam.Height}:force_original_aspect_ratio=decrease," +
+                      $"pad={cam.Width}:{cam.Height}:(ow-iw)/2:(oh-ih)/2,setsar=1,format=yuv420p[cam];" +
+                      $"[bg][cam]overlay={cam.X}:{cam.Y}:format=yuv420,format={pix}[v]\" -map \"[v]\" ");
+        }
+        else
+        {
+            sb.Append($"-vf \"{chain}\" ");
+        }
+
+        // Constant frame rate: small timing jitter of single frames is evened out.
+        sb.Append(CultureInfo.InvariantCulture, $"-fps_mode cfr -r {s.Fps} ");
+        sb.Append(EncoderArgs(s, w, h));
+        if (seconds is { } limit) sb.Append(CultureInfo.InvariantCulture, $"-t {limit:0.###} ");
+        // If the PC loses power, everything up to the last few seconds stays playable.
+        sb.Append("-an -flush_packets 1 -movflags +hybrid_fragmented ");
+        sb.Append(Ffmpeg.Quote(outputPath));
+        return sb.ToString();
+    }
+
+    /// <summary>Same encoder settings for capture and for zoom rendering, so the parts can be joined without re-encoding.</summary>
+    public static string EncoderArgs(RecordingSettings s, int w, int h)
+    {
+        int kbps = Ffmpeg.BitrateKbps(w, h, s.Fps, s.Quality);
+        return string.Create(CultureInfo.InvariantCulture,
+            $"{Ffmpeg.CodecArgs(s.Encoder!)} -b:v {kbps}k -maxrate {kbps * 3 / 2}k -bufsize {kbps * 2}k -g {s.Fps * 2} ");
+    }
+
+    /// <summary>Colour tags of the finished recording, repeated when zoomed parts are rendered.</summary>
+    public static string ColourTags(CaptureMethod method) =>
+        method is CaptureMethod.GpuDirect or CaptureMethod.GpuCopy or CaptureMethod.WgcCopy ? GpuColour : CpuColour;
+
+    private static void AppendScreenInput(StringBuilder sb, RecordingSettings s, CaptureMethod method, int w, int h)
+    {
+        var inv = CultureInfo.InvariantCulture;
+        int cursor = s.RecordCursor ? 1 : 0;
+        int areaW = Even(s.Area.Width), areaH = Even(s.Area.Height);
+        switch (method)
+        {
+            case CaptureMethod.GpuDirect:
+            case CaptureMethod.GpuCopy:
+            case CaptureMethod.CpuConvert:
+                sb.Append(inv, $"-f lavfi -i \"ddagrab=output_idx={s.MonitorIndex}:framerate={s.Fps}:draw_mouse={cursor}");
+                if (s.Kind == CaptureKind.Region)
+                {
+                    // Cut the area out on the GPU, before anything is copied.
+                    int x = Math.Max(0, s.Area.X - s.MonitorBounds.X), y = Math.Max(0, s.Area.Y - s.MonitorBounds.Y);
+                    sb.Append(inv, $":video_size={areaW}x{areaH}:offset_x={x}:offset_y={y}");
+                }
+                sb.Append("\" ");
+                break;
+
+            case CaptureMethod.WgcCopy:
+                if (s.Kind == CaptureKind.Window)
+                {
+                    // Keeps working when the window is resized: it is fitted into the first size.
+                    sb.Append(inv, $"-f lavfi -i \"gfxcapture=hwnd={s.WindowHandle.ToInt64()}:capture_cursor={cursor}:" +
+                                   $"max_framerate=120:width={w}:height={h}:resize_mode=scale_aspect\" ");
+                    break;
+                }
+                sb.Append(inv, $"-f lavfi -i \"gfxcapture=hmonitor={s.MonitorHandle.ToInt64()}:capture_cursor={cursor}:max_framerate=120");
+                if (s.Kind == CaptureKind.Region)
+                {
+                    int left = Math.Max(0, s.Area.X - s.MonitorBounds.X), top = Math.Max(0, s.Area.Y - s.MonitorBounds.Y);
+                    int right = Math.Max(0, s.MonitorBounds.Width - left - areaW), bottom = Math.Max(0, s.MonitorBounds.Height - top - areaH);
+                    sb.Append(inv, $":crop_left={left}:crop_top={top}:crop_right={right}:crop_bottom={bottom}:width={areaW}:height={areaH}");
+                }
+                sb.Append("\" ");
+                break;
+
+            default:
+                sb.Append(inv, $"-f gdigrab -framerate {s.Fps} -draw_mouse {cursor} ");
+                if (s.Kind == CaptureKind.Window)
+                    sb.Append(inv, $"-i hwnd={s.WindowHandle.ToInt64()} ");
+                else
+                    sb.Append(inv, $"-offset_x {s.Area.X} -offset_y {s.Area.Y} -video_size {areaW}x{areaH} -i desktop ");
+                break;
+        }
+    }
+
+    /// <summary>Size of the finished video.</summary>
+    public static (int W, int H) TargetSize(RecordingSettings s)
+    {
+        int w = s.SourceSize.Width, h = s.SourceSize.Height;
+        if (w <= 0 || h <= 0) { w = 1920; h = 1080; }
+        if (s.MaxHeight > 0 && h > s.MaxHeight)
+        {
+            w = (int)Math.Round(w * (double)s.MaxHeight / h);
+            h = s.MaxHeight;
+        }
+        return (Even(w), Even(h));
+    }
+
+    /// <summary>Webcam picture position inside the video: bottom right corner.</summary>
+    public static Rectangle WebcamBox(int w, int h)
+    {
+        int camW = Math.Min(Even(Math.Clamp(w / 5, 240, 480)), Even(w));
+        int camH = Math.Min(Even(camW * 9 / 16), Even(h));
+        return new Rectangle(Even(Math.Max(0, w - camW - 16)), Even(Math.Max(0, h - camH - 16)), camW, camH);
+    }
+
+    public static int Even(int v) => v <= 0 ? 0 : Math.Max(2, v - v % 2);
+}
