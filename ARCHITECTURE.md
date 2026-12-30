@@ -38,6 +38,21 @@ no pixel work on the CPU.
 - FFmpeg opts out of Windows 11 power throttling; `av_usleep` uses the high-resolution timer
   (patch 0001). Normal sleeps are rounded to about 15.6 ms, almost one whole frame at 60 fps.
 
+### Webcam
+
+`CameraFeed` runs the camera apart from the screen recording and always holds the newest picture.
+It reads the camera's real modes, tries the best ones through DirectShow (a small second FFmpeg), then the
+camera's default, then Media Foundation (`MediaFoundationCamera`; FFmpeg has no Media Foundation camera input).
+`CameraPipe` gives the recording FFmpeg a picture 25 times a second through a named pipe, an invisible one while
+there is no camera. So a busy, slow or unplugged camera cannot block the recording.
+
+### Panels and focus
+
+Floating windows (`FloatingPanel`, `LayeredSurface`) must not use `TopMost = true` or `Form.Show` for windows
+that appear on their own: Windows Forms calls `SetFocus` for every TopMost form it shows, and a normal button
+that loses the focus while pressed forgets the click. They use the window style WS_EX_TOPMOST instead. Panel
+buttons are painted, not controls, and act on mouse down.
+
 ### Zoom
 
 The capture always records the full picture. `RecorderEngine` stores only time and place of each
