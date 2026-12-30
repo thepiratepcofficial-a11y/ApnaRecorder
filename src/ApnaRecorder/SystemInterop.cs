@@ -125,21 +125,28 @@ public static class SystemInterop
     private static extern int CreateDXGIFactory1(ref Guid iid, [MarshalAs(UnmanagedType.Interface)] out IDXGIFactory1 factory);
 
     /// <summary>
-    /// Desktop Duplication number of this monitor. -1 when the monitor hangs on a
-    /// second graphics card (Desktop Duplication cannot reach it from the first).
+    /// Graphics card (-1 = the PC has only one) and Desktop Duplication number of this monitor. On laptops
+    /// with two cards the screen can only be captured quickly by the card it is connected to.
     /// </summary>
-    public static int DuplicationIndex(Screen screen, int fallback)
+    public static (int Adapter, int Output) FindOutput(Screen screen, int fallback)
     {
         try
         {
             var iid = typeof(IDXGIFactory1).GUID;
-            if (CreateDXGIFactory1(ref iid, out var factory) < 0) return fallback;
-            if (factory.EnumAdapters(0, out var adapter) < 0) return fallback;
-            for (uint i = 0; adapter.EnumOutputs(i, out var output) >= 0; i++)
-                if (output.GetDesc(out var desc) >= 0 && desc.DeviceName == screen.DeviceName) return (int)i;
-            return -1;
+            if (CreateDXGIFactory1(ref iid, out var factory) < 0) return (-1, fallback);
+            int cards = 0;
+            (int Adapter, int Output)? found = null;
+            for (uint a = 0; factory.EnumAdapters(a, out var adapter) >= 0; a++)
+            {
+                if (adapter.GetDesc(out var card) >= 0 && card.VendorId == 0x1414) continue; // Microsoft software renderer
+                cards++;
+                for (uint i = 0; adapter.EnumOutputs(i, out var output) >= 0; i++)
+                    if (output.GetDesc(out var desc) >= 0 && desc.DeviceName == screen.DeviceName) found ??= ((int)a, (int)i);
+            }
+            if (found is not { } place) return (-1, -1);
+            return (cards > 1 ? place.Adapter : -1, place.Output);
         }
-        catch { return fallback; }
+        catch { return (-1, fallback); }
     }
 
     /// <summary>Names of the real graphics cards in this PC.</summary>
