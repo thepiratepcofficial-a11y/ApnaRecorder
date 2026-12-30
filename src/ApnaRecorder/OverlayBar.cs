@@ -14,39 +14,39 @@ public sealed class OverlayBar : Form
     private readonly Label _timer = new()
     {
         Text = "00:00",
-        Font = new Font("Consolas", 13, FontStyle.Bold),
+        Font = new Font("Consolas", 9, FontStyle.Bold),
         ForeColor = Color.White,
         AutoSize = false,
-        Width = 88,
-        Height = 28,
+        Width = 44,
+        Height = 22,
         TextAlign = ContentAlignment.MiddleCenter
     };
     private readonly Label _dot = new()
     {
-        Text = "● REC",
-        Font = new Font("Segoe UI", 9, FontStyle.Bold),
+        Text = "●",
+        Font = new Font("Segoe UI", 12, FontStyle.Bold),
         ForeColor = Color.Red,
         AutoSize = false,
-        Width = 88,
-        Height = 22,
+        Width = 44,
+        Height = 20,
         TextAlign = ContentAlignment.MiddleCenter
     };
-    private readonly Button _pause = BarButton("⏸ Pause");
-    private readonly Button _zoom = BarButton("🔍 Zoom");
-    private readonly Button _cam = BarButton("📷 Cam off");
-    private readonly Button _draw = BarButton("✏ Draw");
-    private readonly Button _stop = BarButton("⏹ Stop");
+    private readonly Button _pause = BarButton("⏸");
+    private readonly Button _zoom = BarButton("🔍");
+    private readonly Button _cam = BarButton("📷");
+    private readonly Button _draw = BarButton("✏");
+    private readonly Button _stop = BarButton("⏹");
     private readonly Label _micBar = new()
     {
-        Text = "🎙 ░░░░░", ForeColor = Color.LightGreen, AutoSize = false,
-        Width = 76, Height = 20, TextAlign = ContentAlignment.MiddleCenter,
-        Font = new Font("Segoe UI", 9)
+        Text = "🎙 ░░░", ForeColor = Color.LightGreen, AutoSize = false,
+        Width = 44, Height = 24, TextAlign = ContentAlignment.MiddleCenter,
+        Font = new Font("Segoe UI", 13)
     };
     private readonly Label _speakerBar = new()
     {
-        Text = "🔊 ░░░░░", ForeColor = Color.DeepSkyBlue, AutoSize = false,
-        Width = 76, Height = 20, TextAlign = ContentAlignment.MiddleCenter,
-        Font = new Font("Segoe UI", 9)
+        Text = "🔊 ░░░", ForeColor = Color.DeepSkyBlue, AutoSize = false,
+        Width = 44, Height = 24, TextAlign = ContentAlignment.MiddleCenter,
+        Font = new Font("Segoe UI", 13)
     };
 
     public event Action? PauseClicked;
@@ -61,12 +61,12 @@ public sealed class OverlayBar : Form
     private static Button BarButton(string text) => new()
     {
         Text = text,
-        Width = 88,
+        Width = 44,
         Height = 40,
         FlatStyle = FlatStyle.Flat,
         BackColor = Color.FromArgb(45, 45, 48),
         ForeColor = Color.White,
-        Font = new Font("Segoe UI", 9, FontStyle.Bold),
+        Font = new Font("Segoe UI", 15, FontStyle.Bold),
         Margin = new Padding(0)
     };
 
@@ -77,11 +77,19 @@ public sealed class OverlayBar : Form
         TopMost = true;
         ShowInTaskbar = false;
         StartPosition = FormStartPosition.Manual;
-        ClientSize = new Size(96, 330);
+        ClientSize = new Size(52, 330);
         var area = Screen.PrimaryScreen!.WorkingArea;
         Location = new Point(area.Right - Width - 8, area.Top + 80);
 
         _stop.BackColor = Color.FromArgb(180, 30, 30);
+        var tips = new ToolTip();
+        tips.SetToolTip(_pause, "Pause / Resume");
+        tips.SetToolTip(_zoom, "Zoom in / out");
+        tips.SetToolTip(_cam, "Webcam on / off");
+        tips.SetToolTip(_draw, "Draw on screen");
+        tips.SetToolTip(_stop, "Stop recording");
+        foreach (var b in new[] { _pause, _zoom, _cam, _draw, _stop })
+            b.MouseDown += (_, _) => { Activate(); BringToFront(); };
         _pause.Click += (_, _) => PauseClicked?.Invoke();
         _zoom.Click += (_, _) => ZoomClicked?.Invoke();
         _cam.Click += (_, _) => CamClicked?.Invoke();
@@ -136,9 +144,10 @@ public sealed class OverlayBar : Form
         _timer.Text = t.TotalHours >= 1
             ? $"{(int)t.TotalHours}:{t.Minutes:00}:{t.Seconds:00}"
             : $"{t.Minutes:00}:{t.Seconds:00}";
-        _dot.Text = paused ? "❚❚ PAUSED" : _slow ? "● PC SLOW" : "● REC";
+        _dot.Text = paused ? "❚❚" : "●";
         _dot.ForeColor = paused || _slow ? Color.Orange : Color.Red;
-        _pause.Text = paused ? "▶ Resume" : "⏸ Pause";
+        _pause.Text = paused ? "▶" : "⏸";
+        _pause.BackColor = paused ? Color.FromArgb(20, 120, 60) : Color.FromArgb(45, 45, 48);
     }
 
     private bool _slow;
@@ -146,22 +155,29 @@ public sealed class OverlayBar : Form
     /// <summary>Tells the user during recording that the PC cannot keep up (settings are never changed silently).</summary>
     public void SetSlow(bool slow) => _slow = slow;
 
-    public void SetZoom(bool zoomed) => _zoom.Text = zoomed ? "🔍 Out" : "🔍 Zoom";
+    public void SetZoom(bool zoomed)
+    {
+        _zoom.Text = zoomed ? "🔎" : "🔍";
+        _zoom.BackColor = zoomed ? Color.FromArgb(20, 120, 60) : Color.FromArgb(45, 45, 48);
+    }
+
+    public void SetDraw(bool on) =>
+        _draw.BackColor = on ? Color.FromArgb(20, 120, 60) : Color.FromArgb(45, 45, 48);
 
     /// <summary>Animated mic/speaker level bars (called on the UI timer).</summary>
     public void SetLevels(float mic, float speaker)
     {
         static string Bar(float level)
         {
-            int filled = (int)Math.Clamp(level * 5, 0, 5);
-            return new string('█', filled) + new string('░', 5 - filled);
+            int filled = (int)Math.Clamp(level * 3, 0, 3);
+            return new string('█', filled) + new string('░', 3 - filled);
         }
         _micBar.Text = "🎙 " + Bar(mic);
         _speakerBar.Text = "🔊 " + Bar(speaker);
     }
     public void SetCam(bool on)
     {
-        _cam.Text = on ? "📷 Cam on" : "📷 Cam off";
+        _cam.Text = "📷";
         _cam.BackColor = on ? Color.FromArgb(20, 120, 60) : Color.FromArgb(45, 45, 48);
     }
 }
