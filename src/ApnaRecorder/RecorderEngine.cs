@@ -62,6 +62,22 @@ public sealed class RecorderEngine : IDisposable
     /// <summary>Null when the webcam is switched off.</summary>
     public CameraState? WebcamState => IsWebcamOn ? _camera?.State : null;
     private volatile CameraFeed? _camera;
+
+    /// <summary>
+    /// Every webcam picture exactly as it goes into the video, for the preview on the screen.
+    /// Comes on another thread; the picture has to be copied at once.
+    /// </summary>
+    public event Action<byte[]>? CameraPicture;
+
+    /// <summary>Changes the webcam background, also while recording.</summary>
+    public void SetCameraLook(CameraLook look)
+    {
+        if (_settings != null) _settings.WebcamLook = look;
+        if (_camera is { } camera) camera.Look = look;
+    }
+
+    /// <summary>Set when the webcam background cannot be blurred or replaced.</summary>
+    public string? CameraEffectProblem => IsWebcamOn ? _camera?.EffectProblem : null;
     private string? _cameraWarning;
 
     /// <summary>The camera came late but works now: its warning is out of date.</summary>
@@ -166,8 +182,11 @@ public sealed class RecorderEngine : IDisposable
 
     private void StartCamera()
     {
-        var (w, h) = CaptureCommand.TargetSize(_settings!);
-        _camera ??= new CameraFeed(_ffmpegPath, _settings!.Webcam!, CaptureCommand.WebcamBox(w, h).Size);
+        if (_camera != null) return;
+        var s = _settings!;
+        var camera = new CameraFeed(_ffmpegPath, s.Webcam!, CaptureCommand.WebcamBox(s).Size, s.WebcamLook, s.Fps);
+        camera.Arrived += picture => CameraPicture?.Invoke(picture);
+        _camera = camera;
     }
 
     private void StopCamera()
@@ -355,7 +374,7 @@ public sealed class RecorderEngine : IDisposable
         {
             return await ZoomRenderer.RenderAsync(_ffmpegPath, segment.VideoPath, _sessionFolder!,
                 segment.Duration.TotalSeconds, start, steps, s, _method,
-                segment.Camera != null ? CaptureCommand.WebcamBox(w, h) : null, segment.Camera?.Visible,
+                segment.Camera != null ? CaptureCommand.WebcamBox(s) : null, segment.Camera?.Visible,
                 part => status?.Invoke($"Making zoom smooth... {part * 100:0}%"));
         }
         catch (Exception ex)
@@ -381,8 +400,7 @@ public sealed class RecorderEngine : IDisposable
         };
         if (IsWebcamOn)
         {
-            var (w, h) = CaptureCommand.TargetSize(s);
-            segment.Camera = new CameraPipe(CaptureCommand.WebcamBox(w, h).Size, () => _camera?.Latest, () => segment.FirstFrameUtc);
+            segment.Camera = new CameraPipe(CaptureCommand.WebcamBox(s).Size, s.Fps, moment => _camera?.At(moment), () => segment.FirstFrameUtc);
         }
         s.WebcamPipeName = segment.Camera?.Name;
         _videoSeconds = 0;
