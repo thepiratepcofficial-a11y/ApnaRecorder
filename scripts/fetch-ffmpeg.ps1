@@ -1,3 +1,6 @@
+# For local builds only. The released app uses the much smaller ffmpeg.exe from
+# scripts/build-ffmpeg-min.sh, which also has the precise capture timing patch.
+#
 # Downloads the LGPL FFmpeg build (BtbN) into .\ffmpeg next to the app.
 # LGPL build on purpose: it keeps NVENC / Quick Sync / AMF / Media Foundation
 # hardware encoders and the OpenH264 software encoder, without GPL-only
@@ -20,8 +23,8 @@ $release = Invoke-RestMethod -Headers $headers `
     -Uri "https://api.github.com/repos/BtbN/FFmpeg-Builds/releases/tags/latest"
 
 $asset = $release.assets |
-    Where-Object { $_.name -match "win64-lgpl\.zip$" } |
-    Select-Object -First 1
+    Where-Object { $_.name -match "^ffmpeg-n9\.\d+-latest-win64-lgpl-9\.\d+\.zip$" } |
+    Sort-Object name -Descending | Select-Object -First 1 # stable 9.x, not the daily development version
 if (-not $asset) { throw "No win64-lgpl (static) asset found in the latest BtbN release." }
 
 $zip = Join-Path $env:TEMP $asset.name
