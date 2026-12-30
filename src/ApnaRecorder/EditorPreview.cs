@@ -1,34 +1,52 @@
+using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Drawing.Imaging;
-using System.Globalization;
 using NAudio.Wave;
 
 namespace ApnaRecorder;
 
-/// <summary>Shows single frames and plays the edit with sound, both decoded by FFmpeg.</summary>
+/// <summary>
+/// Shows single pictures and plays the edit with sound. FFmpeg calculates the pictures with the same
+/// filters as the export, already in the size in which they appear on the screen, so nothing is scaled twice.
+/// </summary>
 public sealed class EditorPreview : IDisposable
 {
-    private const int PlayFps = 30;
+    public const int MaxFps = 30;
     private readonly string _ffmpeg;
+    private readonly string _folder = Path.Combine(Path.GetTempPath(), "ApnaRecorder-editor-" + Guid.NewGuid().ToString("N"));
     private readonly SynchronizationContext _ui = SynchronizationContext.Current!;
     private CancellationTokenSource? _playing;
-    private (Clip Clip, double Time)? _wanted;
+    private (EditState State, double Time)? _wanted;
     private bool _loadingFrame;
+    private int _number;
 
-    /// <summary>Raised on the UI thread. The receiver owns the picture.</summary>
-    public event Action<Bitmap>? FrameReady;
-    public event Action<double>? PositionChanged;
+    /// <summary>Raised on the UI thread with the time of the picture. The receiver owns the picture.</summary>
+    public event Action<Bitmap, double>? FrameReady;
+    /// <summary>The first picture of a playback is on the screen.</summary>
+    public event Action? Started;
     public event Action? Stopped;
 
     public bool IsPlaying => _playing != null;
+    /// <summary>Size in real screen pixels.</summary>
     public Size PictureSize { get; set; } = new(640, 360);
 
     public EditorPreview(string ffmpeg) => _ffmpeg = ffmpeg;
 
-    /// <summary>While the user drags along the timeline only the newest position is loaded.</summary>
-    public async void ShowFrame(Clip clip, double fileTime)
+    private string NewFolder()
     {
-        _wanted = (clip, fileTime);
+        var folder = Path.Combine(_folder, Interlocked.Increment(ref _number).ToString());
+        Directory.CreateDirectory(folder);
+        return folder;
+    }
+
+    private static void Remove(string folder) { try { Directory.Delete(folder, true); } catch { /* removed on close */ } }
+
+    // ---------------------------------------------------------- single picture
+
+    /// <summary>While the user drags something only the newest wish is calculated.</summary>
+    public async void ShowFrame(EditState state, double time)
+    {
+        _wanted = (state, time);
         if (_loadingFrame) return;
         _loadingFrame = true;
         try
@@ -36,49 +54,47 @@ public sealed class EditorPreview : IDisposable
             while (_wanted is { } next)
             {
                 _wanted = null;
-                // The very last instant has no picture any more; step back one frame.
-                double time = Math.Max(0, Math.Min(next.Time, next.Clip.Media.Duration - 1.5 / next.Clip.Media.Fps));
-                var picture = await Task.Run(() => LoadFrame(next.Clip.Media.File, time, PictureSize));
+                if (next.State.Clips.Count == 0) continue;
+                var size = PictureSize;
+                Bitmap? picture = null;
+                try { picture = await Task.Run(() => LoadFrame(next.State, next.Time, size)); } catch { /* file is gone, or closing */ }
                 if (picture == null) continue;
-                if (IsPlaying) picture.Dispose(); else FrameReady?.Invoke(picture);
+                if (IsPlaying) picture.Dispose(); else FrameReady?.Invoke(picture, next.Time);
             }
         }
-        catch { /* preview only */ }
         finally { _loadingFrame = false; }
     }
 
-    private static string Fit(Size size) =>
-        $"scale={size.Width}:{size.Height}:force_original_aspect_ratio=decrease:flags=lanczos," +
-        $"pad={size.Width}:{size.Height}:(ow-iw)/2:(oh-ih)/2,setsar=1,format=bgr0";
-
-    private Bitmap? LoadFrame(string file, double time, Size size)
+    private Bitmap? LoadFrame(EditState state, double time, Size size)
     {
-        using var process = Start(string.Create(CultureInfo.InvariantCulture,
-            $"-hide_banner -loglevel error -ss {time:0.###} -i {Ffmpeg.Quote(file)} -frames:v 1 -vf {Fit(size)} -an -f rawvideo pipe:1"));
-        var data = new byte[size.Width * size.Height * 4];
-        return ReadFull(process.StandardOutput.BaseStream, data) == data.Length ? ToBitmap(data, size) : null;
+        int fps = state.Fps;
+        // The very last instant has no picture any more; step back one frame.
+        double from = Math.Clamp(Math.Floor(time * fps + 0.001) / fps, 0, Math.Max(0, state.Length - 1.0 / fps));
+        var folder = NewFolder();
+        try
+        {
+            var graph = new EditorGraph(state, folder);
+            graph.Video(from, from + 1.0 / fps, 1, size, fps, "bgr0", pictures: false, scaler: "lanczos");
+            using var process = Start("-hide_banner -loglevel error " + graph.Inputs + graph.FilterArgs("f.txt") + "-map \"[v]\" -frames:v 1 -an -f rawvideo pipe:1", folder);
+            var data = new byte[size.Width * size.Height * 4];
+            bool complete = ReadFull(process.StandardOutput.BaseStream, data) == data.Length;
+            process.WaitForExit(2000);
+            return complete ? ToBitmap(data, size) : null;
+        }
+        finally { Remove(folder); }
     }
 
-    public void Play(EditProject project, double from)
+    // ---------------------------------------------------------------- playing
+
+    public void Play(EditState state, double from, bool sound = true)
     {
         Stop();
-        if (project.Clips.Count == 0) return;
+        if (state.Clips.Count == 0) return;
         var cancel = _playing = new CancellationTokenSource();
-        var clips = project.Clips.ToList();
-        var start = project.Locate(from)!.Value;
-        double position = project.StartOf(start.Index);
         var size = PictureSize;
-        _ = Task.Run(() =>
+        new Thread(() =>
         {
-            try
-            {
-                for (int i = start.Index; i < clips.Count && !cancel.IsCancellationRequested; i++)
-                {
-                    double fileTime = i == start.Index ? start.FileTime : clips[i].In;
-                    PlayClip(clips[i], fileTime, position, size, cancel.Token);
-                    position += clips[i].Length;
-                }
-            }
+            try { PlayAll(state, from, size, sound, cancel); }
             catch { /* preview only */ }
             _ui.Post(_ =>
             {
@@ -86,39 +102,117 @@ public sealed class EditorPreview : IDisposable
                 _playing = null;
                 Stopped?.Invoke();
             }, null);
-        });
+        }) { IsBackground = true, Name = "Editor preview" }.Start();
     }
 
-    private void PlayClip(Clip clip, double fileTime, double clipPosition, Size size, CancellationToken ct)
+    /// <summary>The time line is played in parts of a few clips, so a video with 100 cuts does not open 100 files at once.</summary>
+    private static List<(double From, double To)> Parts(EditState state, double from)
     {
-        double length = clip.Out - fileTime;
-        if (length < 0.05) return;
-        string range = string.Create(CultureInfo.InvariantCulture, $"-hide_banner -loglevel error -ss {fileTime:0.###} -t {length:0.###} -i {Ffmpeg.Quote(clip.Media.File)}");
-        using var video = Start($"{range} -an -vf fps={PlayFps},{Fit(size)} -f rawvideo pipe:1");
-        using var audio = clip.Media.HasAudio ? Start($"{range} -vn -ac 2 -ar 44100 -c:a pcm_s16le -f s16le pipe:1") : null;
-        using var stopBoth = ct.Register(() => { Kill(video); if (audio != null) Kill(audio); });
-        using var speaker = audio == null ? null : TryOpenSpeaker(audio.StandardOutput.BaseStream);
-
-        var data = new byte[size.Width * size.Height * 4];
-        Stopwatch? clock = null;
-        for (int n = 0; !ct.IsCancellationRequested && ReadFull(video.StandardOutput.BaseStream, data) == data.Length; n++)
+        var result = new List<(double, double)>();
+        double at = from;
+        int clips = 0;
+        for (int i = 0; i < state.Clips.Count; i++)
         {
-            if (clock == null) { speaker?.Play(); clock = Stopwatch.StartNew(); }
-            double due = n / (double)PlayFps, wait = due - clock.Elapsed.TotalSeconds;
-            if (wait > 0) Thread.Sleep((int)(wait * 1000));
-            else if (wait < -0.2) continue; // slow PC: skip pictures, keep the sound running
-            var picture = ToBitmap(data, size);
-            double now = clipPosition + fileTime - clip.In + due;
-            _ui.Post(_ =>
-            {
-                if (ct.IsCancellationRequested) { picture.Dispose(); return; }
-                FrameReady?.Invoke(picture);
-                PositionChanged?.Invoke(now);
-            }, null);
+            double start = state.StartOf(i);
+            if (start <= at || ++clips < 6) continue;
+            result.Add((at, start));
+            at = start;
+            clips = 0;
         }
-        Kill(video);
-        if (audio != null) Kill(audio);
+        result.Add((at, state.Length));
+        return result;
     }
+
+    private sealed record Shown(Bitmap Picture, double Time);
+
+    private void PlayAll(EditState state, double from, Size size, bool withSound, CancellationTokenSource cancel)
+    {
+        var ct = cancel.Token;
+        int fps = Math.Min(MaxFps, state.Fps);
+        from = Math.Round(from * fps) / fps;
+        var parts = Parts(state, from);
+        var processes = new ConcurrentBag<Process>();
+        var folders = new ConcurrentBag<string>();
+        Process Open(Action<EditorGraph> build, string output)
+        {
+            var folder = NewFolder();
+            folders.Add(folder);
+            var graph = new EditorGraph(state, folder);
+            build(graph);
+            var process = Start("-hide_banner -loglevel error " + graph.Inputs + graph.FilterArgs("f.txt") + output, folder);
+            processes.Add(process);
+            if (ct.IsCancellationRequested) Kill(process);
+            return process;
+        }
+        Process OpenPart(int i) => Open(g => g.Video(parts[i].From, parts[i].To, Count(parts[i], fps), size, fps, "bgr0", pictures: false),
+            "-map \"[v]\" -an -f rawvideo pipe:1");
+
+        // Pictures are prepared a little ahead, so a slow moment does not become visible.
+        using var ready = new BlockingCollection<Shown>(8);
+        using var stopAll = ct.Register(() => { foreach (var p in processes) Kill(p); });
+        var reader = new Thread(() =>
+        {
+            try
+            {
+                var next = OpenPart(0);
+                double start = from;
+                for (int i = 0; i < parts.Count && !ct.IsCancellationRequested; i++)
+                {
+                    var current = next;
+                    if (i + 1 < parts.Count) next = OpenPart(i + 1); // starts now and waits until it is needed
+                    var data = new byte[size.Width * size.Height * 4];
+                    for (int n = 0; ReadFull(current.StandardOutput.BaseStream, data) == data.Length; n++)
+                        ready.Add(new Shown(ToBitmap(data, size), start + n / (double)fps), ct);
+                    start += Count(parts[i], fps) / (double)fps;
+                    Kill(current);
+                }
+            }
+            catch { /* stopped */ }
+            finally { try { ready.CompleteAdding(); } catch (ObjectDisposedException) { } }
+        }) { IsBackground = true, Name = "Editor preview reader" };
+        reader.Start();
+
+        WaveOutEvent? speaker = null;
+        try
+        {
+            if (withSound && EditorGraph.HasSound(state))
+            {
+                var sound = Open(g => g.Audio(from, state.Length), "-map \"[a]\" -vn -ac 2 -ar 48000 -c:a pcm_s16le -f s16le pipe:1");
+                speaker = TryOpenSpeaker(sound.StandardOutput.BaseStream);
+            }
+            Stopwatch? clock = null;
+            foreach (var picture in ready.GetConsumingEnumerable(ct))
+            {
+                if (clock == null)
+                {
+                    speaker?.Play();
+                    // The speaker needs a moment. Start the clock when sound is really heard, or lips are ahead of the voice.
+                    for (int i = 0; speaker != null && i < 60 && speaker.GetPosition() == 0 && !ct.IsCancellationRequested; i++) Thread.Sleep(10);
+                    clock = Stopwatch.StartNew();
+                    _ui.Post(_ => { if (!ct.IsCancellationRequested) Started?.Invoke(); }, null);
+                }
+                double wait = picture.Time - from - clock.Elapsed.TotalSeconds;
+                if (wait > 0.001) Thread.Sleep((int)(wait * 1000));
+                else if (wait < -0.12) { picture.Picture.Dispose(); continue; } // slow PC: leave pictures out, keep the sound running
+                _ui.Post(_ =>
+                {
+                    if (ct.IsCancellationRequested) picture.Picture.Dispose();
+                    else FrameReady?.Invoke(picture.Picture, picture.Time);
+                }, null);
+            }
+        }
+        finally
+        {
+            try { speaker?.Dispose(); } catch { /* unplugged */ }
+            foreach (var p in processes) Kill(p);
+            reader.Join(3000);
+            while (ready.TryTake(out var rest)) rest.Picture.Dispose();
+            foreach (var p in processes) { try { p.WaitForExit(1000); p.Dispose(); } catch { /* gone */ } }
+            foreach (var f in folders) Remove(f);
+        }
+    }
+
+    private static int Count((double From, double To) part, int fps) => Math.Max(1, (int)Math.Round(part.To * fps) - (int)Math.Round(part.From * fps));
 
     private static WaveOutEvent? TryOpenSpeaker(Stream samples)
     {
@@ -136,7 +230,7 @@ public sealed class EditorPreview : IDisposable
     {
         private readonly Stream _samples;
         public PipeSound(Stream samples) => _samples = samples;
-        public WaveFormat WaveFormat { get; } = new(44100, 16, 2);
+        public WaveFormat WaveFormat { get; } = new(48000, 16, 2);
         public int Read(byte[] buffer, int offset, int count)
         {
             int total = 0;
@@ -163,11 +257,13 @@ public sealed class EditorPreview : IDisposable
         Stopped?.Invoke();
     }
 
-    private Process Start(string args)
+    private Process Start(string args, string folder)
     {
         var process = new Process { StartInfo = Ffmpeg.StartInfo(_ffmpeg, args) };
+        process.StartInfo.WorkingDirectory = folder;
         process.ErrorDataReceived += (_, _) => { };
         process.Start();
+        SystemInterop.DisablePowerThrottling(process);
         process.BeginErrorReadLine();
         return process;
     }
@@ -195,5 +291,10 @@ public sealed class EditorPreview : IDisposable
         return picture;
     }
 
-    public void Dispose() => Stop();
+    public void Dispose()
+    {
+        Stop();
+        var folder = _folder;
+        _ = Task.Run(async () => { await Task.Delay(1500); Remove(folder); });
+    }
 }
