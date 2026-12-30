@@ -89,7 +89,7 @@ public sealed class OverlayBar : Form
         tips.SetToolTip(_draw, "Draw on screen");
         tips.SetToolTip(_stop, "Stop recording");
         foreach (var b in new[] { _pause, _zoom, _cam, _draw, _stop })
-            b.MouseDown += (_, _) => { Activate(); BringToFront(); };
+            b.MouseDown += (_, _) => BringToFront();
         _pause.Click += (_, _) => PauseClicked?.Invoke();
         _zoom.Click += (_, _) => ZoomClicked?.Invoke();
         _cam.Click += (_, _) => CamClicked?.Invoke();
@@ -138,6 +138,29 @@ public sealed class OverlayBar : Form
     }
 
     protected override bool ShowWithoutActivation => true;
+
+    // Never take focus: the first click on a button must press the button,
+    // not just activate this window (that made buttons need many clicks).
+    protected override CreateParams CreateParams
+    {
+        get
+        {
+            var cp = base.CreateParams;
+            cp.ExStyle |= 0x08000000 | 0x80; // WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW
+            return cp;
+        }
+    }
+
+    protected override void OnShown(EventArgs e)
+    {
+        base.OnShown(e);
+        // Keep the whole bar on screen, whatever the display scaling.
+        var area = Screen.FromPoint(Location).WorkingArea;
+        Location = new Point(
+            Math.Clamp(Location.X, area.Left + 4, area.Right - Width - 4),
+            Math.Clamp(Location.Y, area.Top + 4, area.Bottom - Height - 4));
+        BringToFront();
+    }
 
     public void SetTimer(TimeSpan t, bool paused)
     {
