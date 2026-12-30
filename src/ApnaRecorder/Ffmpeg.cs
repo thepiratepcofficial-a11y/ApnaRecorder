@@ -155,6 +155,26 @@ public static class Ffmpeg
         catch { return false; }
     }
 
+    /// <summary>
+    /// Can frames stay on the GPU from Desktop Duplication straight into
+    /// Quick Sync (hwmap + scale_qsv), avoiding the CPU hwdownload + scale +
+    /// format conversion that makes the mouse cut-cut on weak iGPUs?
+    /// </summary>
+    public static async Task<bool> ProbeGpuQsvChainAsync(string ffmpegPath)
+    {
+        try
+        {
+            var (exitCode, _) = await RunAsync(ffmpegPath,
+                "-hide_banner -loglevel error -init_hw_device qsv=qs " +
+                "-f lavfi -i ddagrab=output_idx=0:framerate=30 " +
+                "-frames:v 5 -vf \"hwmap=derive_device=qsv,scale_qsv=w=1280:h=720:format=nv12\" " +
+                "-c:v h264_qsv -f null -",
+                TimeSpan.FromSeconds(20));
+            return exitCode == 0;
+        }
+        catch { return false; }
+    }
+
     /// <summary>Lists webcams through DirectShow (ffmpeg -list_devices).</summary>
     public static async Task<List<string>> ListWebcamsAsync(string ffmpegPath)
     {
