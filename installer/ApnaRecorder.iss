@@ -1,11 +1,12 @@
-; Inno Setup installer script (Stage 4). Build the portable package first
+; Inno Setup installer script. Build the portable package first
 ; (scripts\build.ps1), then compile this with Inno Setup 6 (free).
-; Note: the installer is unsigned until free SignPath signing is set up for
-; the public open-source repo, so Windows SmartScreen may show
-; "More info -> Run anyway" on first install.
+; GitHub Actions passes the version from ApnaRecorder.csproj with /DAppVersion=...
+; and signs the result when SignPath is set up (see docs/CODE-SIGNING.md).
 
 #define AppName "ApnaRecorder"
-#define AppVersion "0.5.2"
+#ifndef AppVersion
+  #define AppVersion "0.6.0"
+#endif
 #define AppExe "ApnaRecorder.exe"
 
 [Setup]
@@ -13,15 +14,23 @@ AppId={{8F2C1E44-7A3B-4D9E-B1C6-5A0E9D2F4B71}
 AppName={#AppName}
 AppVersion={#AppVersion}
 AppPublisher=ApnaRecorder contributors
+AppPublisherURL=https://github.com/thepiratepcofficial-a11y/ApnaRecorder
+AppSupportURL=https://github.com/thepiratepcofficial-a11y/ApnaRecorder/issues
+VersionInfoVersion={#AppVersion}
+VersionInfoProductName={#AppName}
+VersionInfoProductTextVersion={#AppVersion}
 DefaultDirName={autopf}\{#AppName}
 DefaultGroupName={#AppName}
 OutputBaseFilename=ApnaRecorder-Setup
 Compression=lzma2/ultra64
 SolidCompression=yes
+LZMAUseSeparateProcess=yes
 WizardStyle=modern
 SetupIconFile=..\src\ApnaRecorder\app.ico
 UninstallDisplayIcon={app}\{#AppExe}
 PrivilegesRequired=lowest
+MinVersion=10.0.17763
+CloseApplications=yes
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 
