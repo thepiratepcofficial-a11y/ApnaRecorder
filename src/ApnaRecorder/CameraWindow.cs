@@ -1,0 +1,88 @@
+using System.Drawing.Drawing2D;
+using System.Drawing.Imaging;
+using System.Runtime.InteropServices;
+
+namespace ApnaRecorder;
+
+/// <summary>
+/// Live webcam picture on the screen while recording. Shows exactly the pictures that go into
+/// the video: same background, same size, not mirrored. Windows leaves this window
+/// out of the recording, so the webcam is never in the video twice.
+/// Can be dragged; the small x hides it. Never takes the keyboard focus.
+/// </summary>
+public sealed class CameraWindow : FloatingPanel
+{
+    private readonly Bitmap _bitmap;
+    private readonly SizeF _design;
+    private readonly Rectangle _area;
+    private int _painting; // 1 = a picture is on its way to the screen
+
+    public event Action? HideClicked;
+
+    protected override SizeF DesignSize => _design;
+
+    /// <summary>Bottom right corner of the recorded area, where the picture is in the video too.</summary>
+    protected override Point Home(Rectangle area, Size size, int margin) =>
+        new(_area.Right - size.Width - margin, _area.Bottom - size.Height - margin);
+
+    /// <param name="picture">Size of the webcam picture in the video.</param>
+    /// <param name="recorded">Recorded area on the screen.</param>
+    /// <param name="zoom">Screen pixels per video pixel, above 1 when the video is made smaller than the screen.</param>
+    public CameraWindow(Size picture, Rectangle recorded, double zoom)
+    {
+        _bitmap = new Bitmap(picture.Width, picture.Height, PixelFormat.Format32bppRgb);
+        _area = recorded;
+        var screen = Screen.FromRectangle(recorded);
+        float scale = ScaleOf(screen);
+        // The half pixel keeps rounding from making the window one pixel too small.
+        _design = new SizeF((float)(picture.Width * zoom + 0.5) / scale, (float)(picture.Height * zoom + 0.5) / scale);
+        Buttons.Add(new PanelButton
+        {
+            Bounds = new RectangleF(_design.Width - 24, 4, 20, 20), Click = () => HideClicked?.Invoke(),
+            Shown = () => MouseInside,
+            Draw = (g, r) =>
+            {
+                using var pen = new Pen(Color.White, 2.2f) { StartCap = LineCap.Round, EndCap = LineCap.Round };
+                g.DrawLine(pen, r.X + 6, r.Y + 6, r.Right - 6, r.Bottom - 6);
+                g.DrawLine(pen, r.Right - 6, r.Y + 6, r.X + 6, r.Bottom - 6);
+            }
+        });
+        PlaceOn(screen);
+    }
+
+    /// <summary>Called on the camera thread with every new picture.</summary>
+    public void ShowPicture(byte[] picture)
+    {
+        lock (_bitmap)
+        {
+            if (IsDisposed || picture.Length != _bitmap.Width * _bitmap.Height * 4) return;
+            var data = _bitmap.LockBits(new Rectangle(Point.Empty, _bitmap.Size), ImageLockMode.WriteOnly, _bitmap.PixelFormat);
+            Marshal.Copy(picture, 0, data.Scan0, picture.Length);
+            _bitmap.UnlockBits(data);
+        }
+        // If the window is busy only the newest picture is painted.
+        if (Interlocked.Exchange(ref _painting, 1) == 1) return;
+        try
+        {
+            if (IsHandleCreated) BeginInvoke(() => { _painting = 0; if (Visible) { Invalidate(); Update(); } });
+            else _painting = 0;
+        }
+        catch (InvalidOperationException) { _painting = 0; /* closing */ }
+    }
+
+    protected override void DrawBackground(Graphics g)
+    {
+        var state = g.Save();
+        g.ResetTransform(); // real screen pixels, so at the same size nothing is scaled
+        g.InterpolationMode = ClientSize == _bitmap.Size ? InterpolationMode.NearestNeighbor : InterpolationMode.HighQualityBilinear;
+        g.PixelOffsetMode = PixelOffsetMode.Half;
+        lock (_bitmap) g.DrawImage(_bitmap, ClientRectangle);
+        g.Restore(state);
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        base.Dispose(disposing);
+        if (disposing) lock (_bitmap) _bitmap.Dispose();
+    }
+}
