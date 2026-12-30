@@ -8,7 +8,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <AssemblyName>ApnaRecorder</AssemblyName>
     <RootNamespace>ApnaRecorder</RootNamespace>
-    <Version>0.6.2</Version>
+    <Version>0.7.0</Version>
     <Product>ApnaRecorder</Product>
     <Company>ApnaRecorder contributors</Company>
     <Copyright>MIT licence, ApnaRecorder contributors</Copyright>
@@ -30,6 +30,8 @@
     <PackageReference Include="NAudio" Version="2.2.1" />
     <!-- Finds the person in the webcam picture, see THIRD-PARTY-NOTICES.md -->
     <EmbeddedResource Include="person.model" LogicalName="person.model" />
+    <!-- Removes noise from the voice -->
+    <EmbeddedResource Include="voice.rnnn" LogicalName="voice.rnnn" />
   </ItemGroup>
 
 </Project>
