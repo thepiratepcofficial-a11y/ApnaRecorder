@@ -24,10 +24,8 @@ public sealed class DrawOverlay : LayeredSurface
         Text = "ApnaRecorder drawing";
         CreateSurface(screen.Bounds.Size);
         _board = new DrawBoard(Surface);
-        _palette = new DrawPalette(_board)
-        {
-            Location = new Point(screen.WorkingArea.Left + 16, screen.WorkingArea.Top + 16)
-        };
+        _palette = new DrawPalette(_board);
+        _palette.PlaceOn(screen);
         _palette.ToolChosen += tool => { Present(_board.Finish()); _board.Tool = tool; SetMouseMode(false); };
         _palette.MouseModeChosen += () => SetMouseMode(true);
         _palette.UndoClicked += () => Present(_board.Undo());
@@ -39,8 +37,8 @@ public sealed class DrawOverlay : LayeredSurface
     {
         base.OnShown(e);
         PresentAll();
-        _palette.Show(this); // owned by this window, so it always stays above it
         SetMouseMode(false);
+        _palette.Show(this); // owned by this window, so it always stays above it
     }
 
     private void SetMouseMode(bool on)
@@ -98,121 +96,71 @@ public sealed class DrawOverlay : LayeredSurface
 }
 
 /// <summary>Tool bar for <see cref="DrawOverlay"/>. Not visible in the recording. Drag it by its empty parts.</summary>
-public sealed class DrawPalette : Form
+public sealed class DrawPalette : FloatingPanel
 {
     private readonly DrawBoard _board;
-    private readonly Dictionary<DrawTool, Button> _tools = new();
-    private readonly List<Button> _colours = new(), _sizes = new();
-    private Button _mouse = null!;
+    private DrawTool? _active;
+    private readonly float _width;
+    private const float Top100 = 6, Height100 = 34;
 
     public event Action<DrawTool>? ToolChosen;
     public event Action? MouseModeChosen, UndoClicked, ClearClicked, ExitClicked;
 
-    private static readonly Color Back = Color.FromArgb(28, 28, 32), Normal = Color.FromArgb(45, 45, 50),
-        Active = Color.FromArgb(20, 120, 215);
-
-    [DllImport("user32.dll")] private static extern bool SetWindowDisplayAffinity(IntPtr window, uint affinity);
+    protected override SizeF DesignSize => new(_width, Top100 * 2 + Height100);
+    protected override Point Home(Rectangle area, Size size, int margin) => new(area.Left + margin, area.Top + margin);
 
     public DrawPalette(DrawBoard board)
     {
         _board = board;
-        FormBorderStyle = FormBorderStyle.None;
-        StartPosition = FormStartPosition.Manual;
-        ShowInTaskbar = false;
-        TopMost = true;
-        BackColor = Back;
-        AutoScaleMode = AutoScaleMode.None;
+        _active = board.Tool;
+        float x = 16; // free space on the left to drag it
 
-        int x = 14;
-        const int top = 6, height = 32;
-        Button Add(string text, int width, Action click)
+        PanelButton Add(string text, float width, Action click, Func<Color>? back = null)
         {
-            var b = new Button
+            var b = new PanelButton
             {
-                Text = text, Bounds = new Rectangle(x, top, width, height), FlatStyle = FlatStyle.Flat,
-                BackColor = Normal, ForeColor = Color.White, Font = new Font("Segoe UI", 9, FontStyle.Bold),
-                TabStop = false
+                Bounds = new RectangleF(x, Top100, width, Height100), Click = click,
+                Draw = (g, r) => { if (text.Length > 0) DrawText(g, text, r, 12.5f, Color.White); }
             };
-            b.FlatAppearance.BorderSize = 0;
-            b.Click += (_, _) => click();
-            Controls.Add(b);
+            if (back != null) b.Back = back;
+            Buttons.Add(b);
             x += width + 3;
             return b;
         }
 
-        _mouse = Add("Mouse", 54, () => MouseModeChosen?.Invoke());
+        Add("Mouse", 54, () => MouseModeChosen?.Invoke(), () => _active == null ? Active : Normal);
         x += 8;
-        foreach (var (tool, width) in new[] { (DrawTool.Pen, 40), (DrawTool.Marker, 58), (DrawTool.Line, 42), (DrawTool.Arrow, 52),
-                                              (DrawTool.Box, 40), (DrawTool.Oval, 44), (DrawTool.Text, 44), (DrawTool.Eraser, 56) })
-            _tools[tool] = Add(tool.ToString(), width, () => ToolChosen?.Invoke(tool));
+        foreach (var (tool, width) in new[] { (DrawTool.Pen, 40f), (DrawTool.Marker, 58f), (DrawTool.Line, 42f), (DrawTool.Arrow, 52f),
+                                              (DrawTool.Box, 40f), (DrawTool.Oval, 44f), (DrawTool.Text, 44f), (DrawTool.Eraser, 56f) })
+            Add(tool.ToString(), width, () => ToolChosen?.Invoke(tool), () => _active == tool ? Active : Normal);
         x += 8;
         for (int i = 1; i <= 4; i++)
         {
             int size = i;
-            var b = Add("", 30, () => { _board.Thickness = size; ShowChoices(); });
-            b.Paint += (_, e) =>
+            var b = Add("", 30, () => { _board.Thickness = size; Invalidate(); }, () => _board.Thickness == size ? Active : Normal);
+            b.Draw = (g, r) =>
             {
                 float d = 3 + size * 4;
-                e.Graphics.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
-                e.Graphics.FillEllipse(Brushes.White, (b.Width - d) / 2, (b.Height - d) / 2, d, d);
+                g.FillEllipse(Brushes.White, r.X + (r.Width - d) / 2, r.Y + (r.Height - d) / 2, d, d);
             };
-            _sizes.Add(b);
         }
         x += 8;
         foreach (var colour in new[] { Color.Red, Color.Orange, Color.Yellow, Color.LimeGreen, Color.DeepSkyBlue, Color.White, Color.Black })
         {
-            var b = Add("", 26, () => { _board.Color = colour; ShowChoices(); });
-            b.BackColor = b.FlatAppearance.MouseOverBackColor = b.FlatAppearance.MouseDownBackColor = colour;
-            _colours.Add(b);
+            var b = Add("", 26, () => { _board.Color = colour; Invalidate(); }, () => colour);
+            b.Border = () => _board.Color.ToArgb() != colour.ToArgb() ? null : colour == Color.White ? Active : Color.White;
         }
         x += 8;
         Add("Undo", 48, () => UndoClicked?.Invoke());
         Add("Clear", 48, () => ClearClicked?.Invoke());
-        Add("Exit", 44, () => ExitClicked?.Invoke()).BackColor = Color.FromArgb(180, 30, 30);
-        ClientSize = new Size(x + 11, top * 2 + height);
-
-        Point dragStart = Point.Empty;
-        MouseDown += (_, e) => dragStart = e.Location;
-        MouseMove += (_, e) =>
-        {
-            if (e.Button == MouseButtons.Left) Location = new Point(Left + e.X - dragStart.X, Top + e.Y - dragStart.Y);
-        };
-        ShowActive(board.Tool);
+        Add("Exit", 44, () => ExitClicked?.Invoke(), () => Danger);
+        _width = x + 13;
     }
 
     /// <summary>Marks the active tool; null = mouse mode.</summary>
     public void ShowActive(DrawTool? active)
     {
-        _mouse.BackColor = active == null ? Active : Normal;
-        foreach (var (tool, button) in _tools) button.BackColor = tool == active ? Active : Normal;
-        ShowChoices();
-    }
-
-    private void ShowChoices()
-    {
-        for (int i = 0; i < _sizes.Count; i++) _sizes[i].BackColor = _board.Thickness == i + 1 ? Active : Normal;
-        foreach (var b in _colours)
-        {
-            b.FlatAppearance.BorderSize = b.BackColor.ToArgb() == _board.Color.ToArgb() ? 3 : 0;
-            b.FlatAppearance.BorderColor = b.BackColor.ToArgb() == Color.White.ToArgb() ? Active : Color.White;
-        }
-    }
-
-    protected override CreateParams CreateParams
-    {
-        get
-        {
-            var cp = base.CreateParams;
-            cp.ExStyle |= 0x08000000 | 0x80; // WS_EX_NOACTIVATE: typing goes on in the drawing | WS_EX_TOOLWINDOW
-            return cp;
-        }
-    }
-
-    protected override bool ShowWithoutActivation => true;
-
-    protected override void OnHandleCreated(EventArgs e)
-    {
-        base.OnHandleCreated(e);
-        SetWindowDisplayAffinity(Handle, 0x11); // visible to the user, not in the recording
+        _active = active;
+        Invalidate();
     }
 }
