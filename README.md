@@ -1,6 +1,6 @@
 # ApnaRecorder — free HD screen recorder for Windows
 
-Current version: **0.6.2**
+Current version: **0.7.0**
 
 A professional, lightweight screen recorder for Windows 10/11 that is
 **completely free and open source**: no licence key, no subscription, no
@@ -57,6 +57,11 @@ not built yet.
 | Webcam picture small or medium; webcam movements in time with the voice | v0.6.2 |
 | Microphone test records your voice and plays it back | v0.6.2 |
 | Built-in basic editor: trim, remove parts, merge, extract audio, change size/quality, export MP4 | v0.6.0 |
+| Editor with time line: split, cut, reorder, speed 0.1x to 10x, freeze frame, crop, turn, mirror, shapes 16:9 / 9:16 / 1:1 / 4:5 with bars, fill or blurred background | v0.7.0 |
+| Editor: titles, lower thirds, credits (also Urdu), stickers, logo, video on top, dissolve / fade / wipe / slide, colour sliders, filters and own .cube tables | v0.7.0 |
+| Editor: background music that gets quieter under the voice, voiceover, detach sound, fades; export MP4, MOV, GIF, M4A, MP3, WAV up to 4K. Unchanged parts are copied without quality loss | v0.7.0 |
+| "Clear voice": removes noise, fuller and even voice; in recordings, microphone test and editor; works without internet | v0.7.0 |
+| Editor: more video lanes, keyframes, green screen, automatic captions, silence removal, speed ramps | Roadmap |
 | Keyboard keystroke display | Considered only as an opt-in tutorial aid; passwords/sensitive input are never recorded |
 
 ## Download and use
