@@ -25,6 +25,7 @@ public abstract class FloatingPanel : Form
         public required Action<Graphics, RectangleF> Draw;
         public Func<Color> Back = () => Normal;
         public Func<Color?> Border = () => null;
+        public Func<bool> Shown = () => true;
     }
 
     protected static readonly Color Panel = Color.FromArgb(28, 28, 32), Normal = Color.FromArgb(52, 52, 58),
@@ -37,6 +38,7 @@ public abstract class FloatingPanel : Form
     private readonly System.Windows.Forms.Timer _flash = new() { Interval = 130 };
     private PanelButton? _hover, _pressed;
     private float _scale = 1;
+    protected bool MouseInside { get; private set; }
     private bool _dragging, _movedByUser;
     private Point _grab;
 
@@ -121,7 +123,7 @@ public abstract class FloatingPanel : Form
             size.Width, size.Height), scale);
     }
 
-    private static float ScaleOf(Screen screen)
+    protected static float ScaleOf(Screen screen)
     {
         try
         {
@@ -176,7 +178,7 @@ public abstract class FloatingPanel : Form
     private PanelButton? At(Point p)
     {
         var q = new PointF(p.X / _scale, p.Y / _scale);
-        return Buttons.Find(b => RectangleF.Inflate(b.Bounds, 1.5f, 1.5f).Contains(q)); // no dead gaps between buttons
+        return Buttons.Find(b => b.Shown() && RectangleF.Inflate(b.Bounds, 1.5f, 1.5f).Contains(q)); // no dead gaps between buttons
     }
 
     protected override void OnMouseDown(MouseEventArgs e)
@@ -199,6 +201,7 @@ public abstract class FloatingPanel : Form
 
     protected override void OnMouseMove(MouseEventArgs e)
     {
+        if (!MouseInside) { MouseInside = true; Invalidate(); }
         if (_dragging)
         {
             Location = new Point(Left + e.X - _grab.X, Top + e.Y - _grab.Y);
@@ -222,6 +225,9 @@ public abstract class FloatingPanel : Form
     protected override void OnMouseLeave(EventArgs e)
     {
         base.OnMouseLeave(e);
+        bool was = MouseInside;
+        MouseInside = false;
+        if (was) Invalidate();
         if (_hover == null) return;
         _hover = null;
         Invalidate();
@@ -239,6 +245,7 @@ public abstract class FloatingPanel : Form
         DrawBackground(g);
         foreach (var b in Buttons)
         {
+            if (!b.Shown()) continue;
             var color = b.Back();
             if (b == _pressed) color = Blend(color, 0.45f);
             else if (b == _hover) color = Blend(color, 0.15f);
