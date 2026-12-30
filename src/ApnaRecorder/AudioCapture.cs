@@ -18,7 +18,16 @@ public static class AudioDevices
         {
             using var enumerator = new MMDeviceEnumerator();
             foreach (var device in enumerator.EnumerateAudioEndPoints(flow, DeviceState.Active))
-                result.Add(new AudioDeviceInfo(device.ID, device.FriendlyName));
+            {
+                // One device with a broken driver must not hide all the others.
+                try
+                {
+                    string name;
+                    try { name = device.FriendlyName; } catch { name = flow == DataFlow.Capture ? "Microphone" : "Speaker"; }
+                    result.Add(new AudioDeviceInfo(device.ID, name));
+                }
+                catch { /* skip this one */ }
+            }
         }
         catch
         {
@@ -35,7 +44,13 @@ public static class AudioDevices
             foreach (var device in enumerator.EnumerateAudioEndPoints(flow, DeviceState.Active))
                 if (device.ID == deviceId) return device;
         }
-        return enumerator.GetDefaultAudioEndpoint(flow, Role.Multimedia);
+        // Headsets are often only the default for calls, and some PCs have no default at all.
+        foreach (var role in new[] { Role.Multimedia, Role.Console, Role.Communications })
+        {
+            try { return enumerator.GetDefaultAudioEndpoint(flow, role); } catch { /* not set */ }
+        }
+        return enumerator.EnumerateAudioEndPoints(flow, DeviceState.Active).FirstOrDefault()
+            ?? throw new InvalidOperationException(flow == DataFlow.Capture ? "no microphone is connected" : "no speaker is connected");
     }
 }
 
@@ -47,19 +62,21 @@ public static class AudioDevices
 /// </summary>
 public sealed class AudioTrackRecorder : IDisposable
 {
-    private readonly WasapiCapture _capture;
-    private readonly WaveFileWriter _writer;
+    private WasapiCapture _capture;
+    private readonly DataFlow _flow;
+    private readonly string? _deviceId;
+    private WaveFileWriter _writer = null!;
     private readonly Stopwatch _clock = new();
     private readonly object _lock = new();
-    private readonly WaveFormat _fileFormat;
-    private readonly bool _floatInput;
+    private WaveFormat _fileFormat = null!;
+    private bool _floatInput;
     private byte[] _converted = Array.Empty<byte>();
     private long _bytesWritten;
 
     // Sound arrives in uneven lumps. Only a hole bigger than this is real silence;
     // filling smaller ones would put clicks into the voice.
     private const double GapToleranceSeconds = 0.12;
-    private bool _stopped;
+    private volatile bool _stopped;
 
     public string FilePath { get; }
     public DateTime StartedAtUtc { get; private set; }
@@ -67,31 +84,87 @@ public sealed class AudioTrackRecorder : IDisposable
     /// <summary>Recent peak level 0..1 (decays), for the animated level bars.</summary>
     public float PeakLevel { get; private set; }
 
-    private AudioTrackRecorder(WasapiCapture capture, string filePath)
+    private AudioTrackRecorder(DataFlow flow, string? deviceId, string filePath)
     {
-        _capture = capture;
+        _flow = flow;
+        _deviceId = deviceId;
         FilePath = filePath;
-        var format = capture.WaveFormat;
-        _floatInput = format.Encoding == WaveFormatEncoding.IeeeFloat && format.BitsPerSample == 32;
-        // 16-bit instead of 32-bit float: half the disk writing, and the 4 GB WAV limit is twice as far away.
-        _fileFormat = _floatInput ? new WaveFormat(format.SampleRate, 16, format.Channels) : format;
-        _writer = new WaveFileWriter(filePath, _fileFormat);
-        _capture.DataAvailable += OnDataAvailable;
+        _capture = Open(flow, deviceId, null, OnDataAvailable, OnRecordingStopped, prepare: capture =>
+        {
+            _floatInput = capture.WaveFormat.Encoding == WaveFormatEncoding.IeeeFloat && capture.WaveFormat.BitsPerSample == 32;
+            // 16-bit instead of 32-bit float: half the disk writing, and the 4 GB WAV limit is twice as far away.
+            _fileFormat = _floatInput ? new WaveFormat(capture.WaveFormat.SampleRate, 16, capture.WaveFormat.Channels) : capture.WaveFormat;
+            _writer?.Dispose(); // from a format that did not start
+            _writer = new WaveFileWriter(filePath, _fileFormat);
+            _bytesWritten = 0;
+            StartedAtUtc = DateTime.UtcNow;
+            _clock.Restart();
+        });
     }
 
-    public static AudioTrackRecorder StartMicrophone(string? deviceId, string filePath) =>
-        Start(new WasapiCapture(AudioDevices.Resolve(deviceId, DataFlow.Capture)), filePath);
+    public static AudioTrackRecorder StartMicrophone(string? deviceId, string filePath) => new(DataFlow.Capture, deviceId, filePath);
+    public static AudioTrackRecorder StartSystemAudio(string? deviceId, string filePath) => new(DataFlow.Render, deviceId, filePath);
 
-    public static AudioTrackRecorder StartSystemAudio(string? deviceId, string filePath) =>
-        Start(new WasapiLoopbackCapture(AudioDevices.Resolve(deviceId, DataFlow.Render)), filePath);
-
-    private static AudioTrackRecorder Start(WasapiCapture capture, string filePath)
+    /// <summary>
+    /// Opens a device in its own format. Some Bluetooth and USB devices refuse that; then
+    /// Windows is asked to convert to a common format. The chosen device is tried first, then the default one.
+    /// </summary>
+    /// <param name="only">Accept just this format (used to continue a file that has already begun).</param>
+    internal static WasapiCapture Open(DataFlow flow, string? deviceId, WaveFormat? only,
+        EventHandler<WaveInEventArgs> data, EventHandler<StoppedEventArgs>? stopped, Action<WasapiCapture>? prepare = null)
     {
-        var recorder = new AudioTrackRecorder(capture, filePath);
-        recorder.StartedAtUtc = DateTime.UtcNow;
-        recorder._clock.Start();
-        capture.StartRecording();
-        return recorder;
+        Exception? problem = null;
+        var formats = only != null ? new WaveFormat?[] { only } : new WaveFormat?[] { null, new WaveFormat(48000, 16, 2), new WaveFormat(16000, 16, 1) };
+        foreach (var id in deviceId == null ? new string?[] { null } : new[] { deviceId, null })
+        foreach (var format in formats)
+        {
+            WasapiCapture? capture = null;
+            try
+            {
+                var device = AudioDevices.Resolve(id, flow);
+                capture = flow == DataFlow.Capture ? new WasapiCapture(device) : new WasapiLoopbackCapture(device);
+                if (format != null) capture.WaveFormat = format;
+                prepare?.Invoke(capture);
+                capture.DataAvailable += data;
+                capture.StartRecording();
+                if (stopped != null) capture.RecordingStopped += stopped;
+                return capture;
+            }
+            catch (Exception ex)
+            {
+                problem ??= ex; // the first reason is the interesting one
+                try { capture?.Dispose(); } catch { /* never started */ }
+            }
+        }
+        throw problem!;
+    }
+
+    /// <summary>Headset switched off or cable pulled during the recording: go on with whatever microphone is there.</summary>
+    private void OnRecordingStopped(object? sender, StoppedEventArgs e)
+    {
+        if (_stopped) return;
+        PeakLevel = 0;
+        _ = Task.Run(async () =>
+        {
+            while (!_stopped)
+            {
+                await Task.Delay(1000);
+                try
+                {
+                    var next = Open(_flow, _deviceId, _floatInput ? WaveFormat.CreateIeeeFloatWaveFormat(_fileFormat.SampleRate, _fileFormat.Channels) : _fileFormat,
+                        OnDataAvailable, OnRecordingStopped);
+                    WasapiCapture unused;
+                    lock (_lock)
+                    {
+                        unused = _stopped ? next : _capture;
+                        if (!_stopped) _capture = next; // the gap is filled with silence by the clock
+                    }
+                    try { unused.Dispose(); } catch { /* device is gone */ }
+                    return;
+                }
+                catch { /* nothing connected yet */ }
+            }
+        });
     }
 
     private void OnDataAvailable(object? sender, WaveInEventArgs e)
@@ -167,9 +240,9 @@ public sealed class AudioTrackRecorder : IDisposable
             _stopped = true;
         }
         PeakLevel = 0;
-        try { _capture.StopRecording(); } catch { /* device may already be gone */ }
         lock (_lock)
         {
+            try { _capture.StopRecording(); } catch { /* device may already be gone */ }
             PadSilenceTo(duration);
             _writer.Flush();
         }
