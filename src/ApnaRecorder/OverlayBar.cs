@@ -1,207 +1,143 @@
-using System.Drawing;
+using System.Drawing.Drawing2D;
 using System.Runtime.InteropServices;
 
 namespace ApnaRecorder;
 
 /// <summary>
-/// Small vertical control bar shown at the right edge while recording:
-/// timer, Pause/Resume, Zoom, Webcam on/off, Stop. It is excluded from
-/// screen capture (WDA_EXCLUDEFROMCAPTURE), so viewers never see it in
-/// the video, but the person recording always can. Drag it anywhere.
+/// Small vertical control panel at the right edge while recording: time, sound
+/// levels, Pause/Resume, Zoom, Webcam, Draw, Stop. Not visible in the video. Can
+/// be dragged by its upper part.
 /// </summary>
-public sealed class OverlayBar : Form
+public sealed class OverlayBar : FloatingPanel
 {
-    private readonly Label _timer = new()
-    {
-        Text = "00:00",
-        Font = new Font("Consolas", 9, FontStyle.Bold),
-        ForeColor = Color.White,
-        AutoSize = false,
-        Width = 44,
-        Height = 22,
-        TextAlign = ContentAlignment.MiddleCenter
-    };
-    private readonly Label _dot = new()
-    {
-        Text = "●",
-        Font = new Font("Segoe UI", 12, FontStyle.Bold),
-        ForeColor = Color.Red,
-        AutoSize = false,
-        Width = 44,
-        Height = 20,
-        TextAlign = ContentAlignment.MiddleCenter
-    };
-    private readonly Button _pause = BarButton("⏸");
-    private readonly Button _zoom = BarButton("🔍");
-    private readonly Button _cam = BarButton("📷");
-    private readonly Button _draw = BarButton("✏");
-    private readonly Button _stop = BarButton("⏹");
-    private readonly Label _micBar = new()
-    {
-        Text = "🎙 ░░░", ForeColor = Color.LightGreen, AutoSize = false,
-        Width = 44, Height = 24, TextAlign = ContentAlignment.MiddleCenter,
-        Font = new Font("Segoe UI", 13)
-    };
-    private readonly Label _speakerBar = new()
-    {
-        Text = "🔊 ░░░", ForeColor = Color.DeepSkyBlue, AutoSize = false,
-        Width = 44, Height = 24, TextAlign = ContentAlignment.MiddleCenter,
-        Font = new Font("Segoe UI", 13)
-    };
+    public enum Cam { Off, Starting, On, Failed }
 
-    public event Action? PauseClicked;
-    public event Action? ZoomClicked;
-    public event Action? CamClicked;
-    public event Action? StopClicked;
-    public event Action? DrawClicked;
+    private const float ButtonWidth = 56, ButtonHeight = 46, Edge = 5, FirstButton = 74;
 
-    [DllImport("user32.dll")] private static extern bool SetWindowDisplayAffinity(IntPtr hWnd, uint affinity);
-    private const uint WDA_EXCLUDEFROMCAPTURE = 0x11;
+    private string _time = "00:00";
+    private bool _paused, _slow, _zoomed, _drawing;
+    private Cam _cam = Cam.Off;
+    private float _mic, _speaker;
 
-    private static Button BarButton(string text) => new()
-    {
-        Text = text,
-        Width = 44,
-        Height = 40,
-        FlatStyle = FlatStyle.Flat,
-        BackColor = Color.FromArgb(45, 45, 48),
-        ForeColor = Color.White,
-        Font = new Font("Segoe UI", 15, FontStyle.Bold),
-        Margin = new Padding(0)
-    };
+    public event Action? PauseClicked, ZoomClicked, CamClicked, DrawClicked, StopClicked;
+
+    protected override SizeF DesignSize => new(ButtonWidth + 2 * Edge, FirstButton + 5 * (ButtonHeight + 4) + 1);
+
+    protected override Point Home(Rectangle area, Size size, int margin) =>
+        new(area.Right - size.Width - margin, area.Top + Math.Max(margin, (area.Height - size.Height) / 3));
 
     public OverlayBar()
     {
-        FormBorderStyle = FormBorderStyle.None;
-        BackColor = Color.FromArgb(28, 28, 30);
-        TopMost = true;
-        ShowInTaskbar = false;
-        StartPosition = FormStartPosition.Manual;
-        ClientSize = new Size(52, 330);
-        var area = Screen.PrimaryScreen!.WorkingArea;
-        Location = new Point(area.Right - Width - 8, area.Top + 80);
-
-        _stop.BackColor = Color.FromArgb(180, 30, 30);
-        var tips = new ToolTip();
-        tips.SetToolTip(_pause, "Pause / Resume");
-        tips.SetToolTip(_zoom, "Zoom in / out");
-        tips.SetToolTip(_cam, "Webcam on / off");
-        tips.SetToolTip(_draw, "Draw on screen");
-        tips.SetToolTip(_stop, "Stop recording");
-        foreach (var b in new[] { _pause, _zoom, _cam, _draw, _stop })
-            b.MouseDown += (_, _) => BringToFront();
-        _pause.Click += (_, _) => PauseClicked?.Invoke();
-        _zoom.Click += (_, _) => ZoomClicked?.Invoke();
-        _cam.Click += (_, _) => CamClicked?.Invoke();
-        _stop.Click += (_, _) => StopClicked?.Invoke();
-        _draw.Click += (_, _) => DrawClicked?.Invoke();
-
-        var layout = new FlowLayoutPanel
+        float y = FirstButton;
+        void Add(Func<string> caption, Action<Graphics, PointF> icon, Func<Color> back, Action click)
         {
-            Dock = DockStyle.Fill,
-            FlowDirection = FlowDirection.TopDown,
-            Padding = new Padding(4),
-            WrapContents = false
-        };
-        layout.Controls.AddRange(new Control[] { _dot, _timer, _micBar, _speakerBar, _pause, _zoom, _cam, _draw, _stop });
-        Controls.Add(layout);
-
-        // Drag the bar by its background / timer area.
-        Point dragStart = Point.Empty;
-        void DragDown(object? s, MouseEventArgs e) => dragStart = e.Location;
-        void DragMove(object? s, MouseEventArgs e)
-        {
-            if (e.Button == MouseButtons.Left)
-                Location = new Point(Location.X + e.X - dragStart.X, Location.Y + e.Y - dragStart.Y);
+            Buttons.Add(new PanelButton
+            {
+                Bounds = new RectangleF(Edge, y, ButtonWidth, ButtonHeight), Back = back, Click = click,
+                Draw = (g, r) =>
+                {
+                    icon(g, new PointF(r.X + r.Width / 2, r.Y + 17));
+                    DrawText(g, caption(), new RectangleF(r.X, r.Bottom - 17, r.Width, 15), 10.5f, Color.White);
+                }
+            });
+            y += ButtonHeight + 4;
         }
-        foreach (Control c in new Control[] { this, layout, _timer, _dot })
-        {
-            c.MouseDown += DragDown;
-            c.MouseMove += DragMove;
-        }
+        Add(() => _paused ? "Resume" : "Pause", (g, c) => { if (_paused) PlayIcon(g, c); else PauseIcon(g, c); },
+            () => _paused ? Green : Normal, () => PauseClicked?.Invoke());
+        Add(() => _zoomed ? "Zoom ON" : "Zoom", (g, c) => ZoomIcon(g, c, _zoomed), () => _zoomed ? Green : Normal, () => ZoomClicked?.Invoke());
+        Add(() => _cam switch { Cam.On => "Cam ON", Cam.Starting => "Wait...", Cam.Failed => "No cam", _ => "Cam" }, CamIcon,
+            () => _cam switch { Cam.On => Green, Cam.Starting => Orange, Cam.Failed => Danger, _ => Normal }, () => CamClicked?.Invoke());
+        Add(() => _drawing ? "Draw ON" : "Draw", PencilIcon, () => _drawing ? Green : Normal, () => DrawClicked?.Invoke());
+        Add(() => "Stop", StopIcon, () => Danger, () => StopClicked?.Invoke());
     }
 
-    protected override void OnHandleCreated(EventArgs e)
+    protected override void DrawBackground(Graphics g)
     {
-        base.OnHandleCreated(e);
-        // Visible to the user, invisible in the recording.
-        SetWindowDisplayAffinity(Handle, WDA_EXCLUDEFROMCAPTURE);
-        // Rounded-corner card look.
-        using var path = new System.Drawing.Drawing2D.GraphicsPath();
-        int r = 18;
-        path.AddArc(0, 0, r, r, 180, 90);
-        path.AddArc(Width - r, 0, r, r, 270, 90);
-        path.AddArc(Width - r, Height - r, r, r, 0, 90);
-        path.AddArc(0, Height - r, r, r, 90, 90);
-        path.CloseFigure();
-        Region = new Region(path);
+        float w = DesignSize.Width;
+        using (var dot = new SolidBrush(_paused || _slow ? Color.Orange : Color.Red)) g.FillEllipse(dot, w / 2 - 5, 7, 10, 10);
+        DrawText(g, _time, new RectangleF(0, 19, w, 18), _time.Length > 5 ? 13 : 16, Color.White);
+        if (_slow && !_paused) DrawText(g, "PC SLOW", new RectangleF(0, 37, w, 12), 10, Color.Orange);
+        Level(g, "MIC", 50, _mic, Color.LightGreen);
+        Level(g, "PC", 61, _speaker, Color.DeepSkyBlue);
     }
 
-    protected override bool ShowWithoutActivation => true;
-
-    // Never take focus: the first click on a button must press the button,
-    // not just activate this window (that made buttons need many clicks).
-    protected override CreateParams CreateParams
+    private static void Level(Graphics g, string name, float y, float level, Color color)
     {
-        get
-        {
-            var cp = base.CreateParams;
-            cp.ExStyle |= 0x08000000 | 0x80; // WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW
-            return cp;
-        }
+        DrawText(g, name, new RectangleF(3, y, 22, 9), 8.5f, Color.Silver);
+        using var back = new SolidBrush(Color.FromArgb(64, 64, 72));
+        g.FillRectangle(back, 27, y + 2, 32, 5);
+        using var fill = new SolidBrush(color);
+        g.FillRectangle(fill, 27, y + 2, 32 * Math.Clamp(level * 1.5f, 0, 1), 5);
     }
 
-    protected override void OnShown(EventArgs e)
+    // Icons are drawn, not written with emoji: they look the same on every Windows and scaling.
+    private static void PauseIcon(Graphics g, PointF c)
     {
-        base.OnShown(e);
-        // Keep the whole bar on screen, whatever the display scaling.
-        var area = Screen.FromPoint(Location).WorkingArea;
-        Location = new Point(
-            Math.Clamp(Location.X, area.Left + 4, area.Right - Width - 4),
-            Math.Clamp(Location.Y, area.Top + 4, area.Bottom - Height - 4));
-        BringToFront();
+        g.FillRectangle(Brushes.White, c.X - 7, c.Y - 8, 5, 16);
+        g.FillRectangle(Brushes.White, c.X + 2, c.Y - 8, 5, 16);
     }
+
+    private static void PlayIcon(Graphics g, PointF c) =>
+        g.FillPolygon(Brushes.White, new[] { new PointF(c.X - 6, c.Y - 9), new PointF(c.X + 9, c.Y), new PointF(c.X - 6, c.Y + 9) });
+
+    private static void StopIcon(Graphics g, PointF c) => g.FillRectangle(Brushes.White, c.X - 7, c.Y - 7, 14, 14);
+
+    private static void ZoomIcon(Graphics g, PointF c, bool zoomed)
+    {
+        using var pen = new Pen(Color.White, 2.4f) { StartCap = LineCap.Round, EndCap = LineCap.Round };
+        g.DrawEllipse(pen, c.X - 9, c.Y - 9, 13, 13);
+        g.DrawLine(pen, c.X + 3, c.Y + 3, c.X + 9, c.Y + 9);
+        g.DrawLine(pen, c.X - 5.5f, c.Y - 2.5f, c.X + 0.5f, c.Y - 2.5f);
+        if (!zoomed) g.DrawLine(pen, c.X - 2.5f, c.Y - 5.5f, c.X - 2.5f, c.Y + 0.5f); // plus = zoom in, minus = zoom out
+    }
+
+    private void CamIcon(Graphics g, PointF c)
+    {
+        using var body = Rounded(new RectangleF(c.X - 10, c.Y - 6, 14, 12), 2);
+        g.FillPath(Brushes.White, body);
+        g.FillPolygon(Brushes.White, new[] { new PointF(c.X + 5, c.Y), new PointF(c.X + 11, c.Y - 5), new PointF(c.X + 11, c.Y + 5) });
+        if (_cam is not (Cam.Off or Cam.Failed)) return;
+        using var line = new Pen(Color.FromArgb(255, 90, 90), 2.4f);
+        g.DrawLine(line, c.X - 10, c.Y + 9, c.X + 10, c.Y - 9);
+    }
+
+    private static void PencilIcon(Graphics g, PointF c)
+    {
+        var state = g.Save();
+        g.TranslateTransform(c.X, c.Y);
+        g.RotateTransform(45);
+        g.FillRectangle(Brushes.White, -3, -10, 6, 14);
+        g.FillPolygon(Brushes.White, new[] { new PointF(-3, 5), new PointF(3, 5), new PointF(0, 11) });
+        g.Restore(state);
+    }
+
+    // ----------------------------------------------------------------- state
 
     public void SetTimer(TimeSpan t, bool paused)
     {
-        _timer.Text = t.TotalHours >= 1
-            ? $"{(int)t.TotalHours}:{t.Minutes:00}:{t.Seconds:00}"
-            : $"{t.Minutes:00}:{t.Seconds:00}";
-        _dot.Text = paused ? "❚❚" : "●";
-        _dot.ForeColor = paused || _slow ? Color.Orange : Color.Red;
-        _pause.Text = paused ? "▶" : "⏸";
-        _pause.BackColor = paused ? Color.FromArgb(20, 120, 60) : Color.FromArgb(45, 45, 48);
+        var text = t.TotalHours >= 1 ? $"{(int)t.TotalHours}:{t.Minutes:00}:{t.Seconds:00}" : $"{t.Minutes:00}:{t.Seconds:00}";
+        Set(ref _time, text);
+        Set(ref _paused, paused);
     }
-
-    private bool _slow;
 
     /// <summary>Tells the user during recording that the PC cannot keep up (settings are never changed silently).</summary>
-    public void SetSlow(bool slow) => _slow = slow;
+    public void SetSlow(bool slow) => Set(ref _slow, slow);
+    public void SetZoom(bool zoomed) { Set(ref _zoomed, zoomed); Update(); }
+    public void SetDraw(bool on) => Set(ref _drawing, on);
+    public void SetCam(Cam state) => Set(ref _cam, state);
 
-    public void SetZoom(bool zoomed)
-    {
-        _zoom.Text = zoomed ? "🔎" : "🔍";
-        _zoom.BackColor = zoomed ? Color.FromArgb(20, 120, 60) : Color.FromArgb(45, 45, 48);
-    }
-
-    public void SetDraw(bool on) =>
-        _draw.BackColor = on ? Color.FromArgb(20, 120, 60) : Color.FromArgb(45, 45, 48);
-
-    /// <summary>Animated mic/speaker level bars (called on the UI timer).</summary>
     public void SetLevels(float mic, float speaker)
     {
-        static string Bar(float level)
-        {
-            int filled = (int)Math.Clamp(level * 3, 0, 3);
-            return new string('█', filled) + new string('░', 3 - filled);
-        }
-        _micBar.Text = "🎙 " + Bar(mic);
-        _speakerBar.Text = "🔊 " + Bar(speaker);
+        // Steps of 4 %: repaint only when something is visible.
+        Set(ref _mic, MathF.Round(mic * 25) / 25);
+        Set(ref _speaker, MathF.Round(speaker * 25) / 25);
     }
-    public void SetCam(bool on)
+
+    private void Set<T>(ref T field, T value)
     {
-        _cam.Text = "📷";
-        _cam.BackColor = on ? Color.FromArgb(20, 120, 60) : Color.FromArgb(45, 45, 48);
+        if (EqualityComparer<T>.Default.Equals(field, value)) return;
+        field = value;
+        Invalidate();
     }
 }
 
