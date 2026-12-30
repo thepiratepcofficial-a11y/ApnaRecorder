@@ -1,5 +1,7 @@
 using System.Diagnostics;
+using System.Globalization;
 using System.Text;
+using System.Text.RegularExpressions;
 
 namespace ApnaRecorder;
 
@@ -42,8 +44,11 @@ public static class Ffmpeg
     /// </summary>
     private static readonly string[] EncoderCandidates =
     {
-        "h264_nvenc", "h264_qsv", "h264_amf", "h264_mf", "libx264", "libopenh264"
+        "h264_nvenc", "h264_qsv", "h264_amf", "h264_mf", "libx264", "libopenh264", "h264_mf_sw"
     };
+
+    public static bool IsHardwareEncoder(string? encoder) =>
+        encoder is "h264_nvenc" or "h264_qsv" or "h264_amf" or "h264_mf";
 
     public static string FriendlyEncoderName(string encoder) => encoder switch
     {
@@ -53,6 +58,7 @@ public static class Ffmpeg
         "h264_mf" => "Windows Media Foundation (hardware)",
         "libx264" => "x264 (software)",
         "libopenh264" => "OpenH264 (software)",
+        "h264_mf_sw" => "Windows Media Foundation (software)",
         _ => encoder
     };
 
@@ -63,7 +69,7 @@ public static class Ffmpeg
         {
             ct.ThrowIfCancellationRequested();
             var args = $"-hide_banner -loglevel error -f lavfi -i color=c=black:s=320x240:r=30 " +
-                       $"-t 0.5 -c:v {encoder} -pix_fmt yuv420p -f null -";
+                       $"-t 0.5 -vf format={InputPixelFormat(encoder)} {CodecArgs(encoder)} -f null -";
             var (exitCode, _) = await RunAsync(ffmpegPath, args, TimeSpan.FromSeconds(15), ct);
             if (exitCode == 0) return encoder;
         }
@@ -87,15 +93,32 @@ public static class Ffmpeg
         return (int)Math.Clamp(kbps, 400, 40000);
     }
 
-    /// <summary>Speed preset name differs per encoder; empty = encoder default.</summary>
-    public static string PresetArgs(string encoder) => encoder switch
+    /// <summary>
+    /// Encoder name plus its speed options. No B-frames: less delay and memory
+    /// on small graphics chips, and parts can be cut and joined without trouble.
+    /// </summary>
+    public static string CodecArgs(string encoder) => encoder switch
     {
-        "h264_nvenc" => "-preset p4",
-        "h264_qsv" => "-preset veryfast",
-        "h264_amf" => "-quality speed",
-        "libx264" => "-preset veryfast",
-        _ => ""
+        "h264_nvenc" => "-c:v h264_nvenc -preset p4 -bf 0",
+        "h264_qsv" => "-c:v h264_qsv -preset veryfast -async_depth 4 -bf 0",
+        "h264_amf" => "-c:v h264_amf -quality speed",
+        // Without -hw_encoding 1 Media Foundation silently uses its slow software encoder.
+        "h264_mf" => "-c:v h264_mf -hw_encoding 1",
+        "h264_mf_sw" => "-c:v h264_mf",
+        "libx264" => "-c:v libx264 -preset veryfast -bf 0",
+        _ => "-c:v " + encoder
     };
+
+    /// <summary>
+    /// Picture format the encoder reads directly. Quick Sync only takes NV12:
+    /// handing it yuv420p makes FFmpeg convert every frame a second time on the CPU.
+    /// </summary>
+    public static string InputPixelFormat(string encoder) =>
+        encoder is "libx264" or "libopenh264" ? "yuv420p" : "nv12";
+
+    /// <summary>Can the encoder read pictures straight from graphics memory (D3D11)?
+    /// Quick Sync is not listed on purpose, see ARCHITECTURE.md.</summary>
+    public static bool AcceptsGpuFrames(string encoder) => encoder is "h264_nvenc" or "h264_amf" or "h264_mf";
 
     public static ProcessStartInfo StartInfo(string ffmpegPath, string arguments, bool redirectInput = false) =>
         new()
@@ -106,19 +129,28 @@ public static class Ffmpeg
             CreateNoWindow = true,
             RedirectStandardInput = redirectInput,
             RedirectStandardOutput = true,
-            RedirectStandardError = true
+            RedirectStandardError = true,
+            StandardOutputEncoding = Encoding.UTF8,
+            StandardErrorEncoding = Encoding.UTF8 // device names in any language
         };
 
     /// <summary>Runs FFmpeg to completion, returns exit code and combined output (for error messages).</summary>
+    /// <param name="progress">Gets the finished video time in seconds; needs "-progress pipe:1" in the arguments.</param>
     public static async Task<(int ExitCode, string Output)> RunAsync(
-        string ffmpegPath, string arguments, TimeSpan timeout, CancellationToken ct = default)
+        string ffmpegPath, string arguments, TimeSpan timeout, CancellationToken ct = default, Action<double>? progress = null)
     {
         using var process = new Process { StartInfo = StartInfo(ffmpegPath, arguments) };
         var output = new StringBuilder();
-        process.OutputDataReceived += (_, e) => { if (e.Data != null) lock (output) output.AppendLine(e.Data); };
+        process.OutputDataReceived += (_, e) =>
+        {
+            if (e.Data == null) return;
+            if (progress != null) { if (ProgressSeconds(e.Data) is { } seconds) progress(seconds); }
+            else lock (output) output.AppendLine(e.Data);
+        };
         process.ErrorDataReceived += (_, e) => { if (e.Data != null) lock (output) output.AppendLine(e.Data); };
 
         process.Start();
+        SystemInterop.DisablePowerThrottling(process);
         process.BeginOutputReadLine();
         process.BeginErrorReadLine();
 
@@ -137,66 +169,109 @@ public static class Ffmpeg
         return (process.ExitCode, output.ToString());
     }
 
-    /// <summary>
-    /// Desktop Duplication (ddagrab) captures on the GPU - far smoother mouse
-    /// and far less CPU than GDI capture. Probe one frame to see if this PC
-    /// and FFmpeg build support it; otherwise the engine falls back to gdigrab.
-    /// </summary>
-    public static async Task<bool> ProbeDesktopDuplicationAsync(string ffmpegPath)
+    /// <summary>"out_time_us=1234567" -> 1.234567, anything else -> null.</summary>
+    public static double? ProgressSeconds(string line) =>
+        line.StartsWith("out_time_us=", StringComparison.Ordinal)
+        && long.TryParse(line.AsSpan(12), NumberStyles.Integer, CultureInfo.InvariantCulture, out var us) ? us / 1e6 : null;
+
+    /// <summary>Records a handful of frames with exactly the settings of the real recording.</summary>
+    public static async Task<(bool Works, string Log)> ProbeCaptureAsync(string ffmpegPath, RecordingSettings settings, CaptureMethod method)
     {
+        var file = Path.Combine(Path.GetTempPath(), $"apna-probe-{Guid.NewGuid():N}.mp4");
         try
         {
-            var (exitCode, _) = await RunAsync(ffmpegPath,
-                "-hide_banner -loglevel error -f lavfi -i ddagrab=output_idx=0:framerate=30 " +
-                "-frames:v 1 -vf hwdownload,format=bgra -f null -",
-                TimeSpan.FromSeconds(15));
-            return exitCode == 0;
+            var s = settings.Clone();
+            s.WebcamEnabled = false;
+            var (exit, log) = await RunAsync(ffmpegPath, CaptureCommand.Build(s, method, file, seconds: 0.4),
+                TimeSpan.FromSeconds(12), default, _ => { });
+            bool ok = exit == 0 && File.Exists(file) && new FileInfo(file).Length > 1000;
+            return (ok, log);
         }
-        catch { return false; }
+        catch (Exception ex) { return (false, ex.Message); }
+        finally { try { File.Delete(file); } catch { /* temp file */ } }
     }
 
-    /// <summary>
-    /// Can frames stay on the GPU from Desktop Duplication straight into
-    /// Quick Sync (hwmap + scale_qsv), avoiding the CPU hwdownload + scale +
-    /// format conversion that makes the mouse cut-cut on weak iGPUs?
-    /// </summary>
-    public static async Task<bool> ProbeGpuQsvChainAsync(string ffmpegPath)
+    private static readonly Dictionary<string, CaptureMethod> WorkingMethods = new();
+
+    /// <summary>First capture method that works for these settings. Remembered, so only the first start waits for it.</summary>
+    public static async Task<CaptureMethod> FindCaptureMethodAsync(string ffmpegPath, RecordingSettings s)
     {
-        try
+        var candidates = CaptureCommand.Candidates(s);
+        if (candidates.Contains(s.PreferredMethod)) // winner of the smoothness test goes first
         {
-            var (exitCode, _) = await RunAsync(ffmpegPath,
-                "-hide_banner -loglevel error -init_hw_device qsv=qs " +
-                "-f lavfi -i ddagrab=output_idx=0:framerate=30 " +
-                "-frames:v 5 -vf \"hwmap=derive_device=qsv,scale_qsv=w=1280:h=720:format=nv12\" " +
-                "-c:v h264_qsv -f null -",
-                TimeSpan.FromSeconds(20));
-            return exitCode == 0;
+            candidates.Remove(s.PreferredMethod);
+            candidates.Insert(0, s.PreferredMethod);
         }
-        catch { return false; }
+        var (w, h) = CaptureCommand.TargetSize(s);
+        var key = $"{s.Encoder}|{s.Kind}|{s.MonitorIndex}|{s.Area}|{w}x{h}|{s.WebcamEnabled}|{s.PreferredMethod}";
+        if (s.Kind != CaptureKind.Window && WorkingMethods.TryGetValue(key, out var known)) return known;
+        foreach (var method in candidates)
+        {
+            if (method == CaptureMethod.Gdi || (await ProbeCaptureAsync(ffmpegPath, s, method)).Works)
+                return WorkingMethods[key] = method;
+        }
+        return CaptureMethod.Gdi;
     }
+
+    public static void ForgetCaptureMethods() => WorkingMethods.Clear();
+
+    // -------------------------------------------------------------- webcams
 
     /// <summary>Lists webcams through DirectShow (ffmpeg -list_devices).</summary>
     public static async Task<List<string>> ListWebcamsAsync(string ffmpegPath)
     {
-        var result = new List<string>();
         try
         {
             var (_, output) = await RunAsync(ffmpegPath,
                 "-hide_banner -list_devices true -f dshow -i dummy", TimeSpan.FromSeconds(15));
-            bool inVideo = false;
-            foreach (var raw in output.Split('\n'))
-            {
-                var line = raw.Trim();
-                if (line.Contains("DirectShow video devices")) { inVideo = true; continue; }
-                if (line.Contains("DirectShow audio devices")) break;
-                if (!inVideo) continue;
-                int first = line.IndexOf('"'), last = line.LastIndexOf('"');
-                if (first >= 0 && last > first && !line.Contains("Alternative name"))
-                    result.Add(line.Substring(first + 1, last - first - 1));
-            }
+            return ParseWebcams(output);
         }
-        catch { /* no webcam / dshow unavailable: empty list */ }
+        catch { return new List<string>(); }
+    }
+
+    /// <summary>
+    /// FFmpeg 5 and newer print one line per device: "Name" (video). The old
+    /// "DirectShow video devices" headline is gone, so looking for it finds nothing.
+    /// Both styles are understood here.
+    /// </summary>
+    public static List<string> ParseWebcams(string output)
+    {
+        var result = new List<string>();
+        bool oldVideoSection = false;
+        foreach (var raw in output.Split('\n'))
+        {
+            var line = raw.Trim();
+            if (line.Contains("DirectShow video devices")) { oldVideoSection = true; continue; }
+            if (line.Contains("DirectShow audio devices")) { oldVideoSection = false; continue; }
+            if (line.Contains("Alternative name")) continue;
+            var match = Regex.Match(line, "\"(?<name>.+)\"\\s*(?:\\((?<types>[^()]*)\\))?$");
+            if (!match.Success) continue;
+            bool isVideo = match.Groups["types"].Success ? match.Groups["types"].Value.Contains("video") : oldVideoSection;
+            if (isVideo && !result.Contains(match.Groups["name"].Value)) result.Add(match.Groups["name"].Value);
+        }
         return result;
+    }
+
+    private static readonly Dictionary<string, string> WebcamOptions = new();
+
+    /// <summary>
+    /// Not every webcam offers 640x360 at 30 fps, and asking for a missing size makes
+    /// it fail completely. Try common sizes, then the camera's own default.
+    /// </summary>
+    public static async Task<(string? Options, string Error)> FindWebcamOptionsAsync(string ffmpegPath, string name)
+    {
+        if (WebcamOptions.TryGetValue(name, out var known)) return (known, "");
+        string error = "";
+        foreach (var options in new[] { "-video_size 640x360 -framerate 30", "-video_size 640x480 -framerate 30",
+                                        "-video_size 1280x720 -framerate 30", "-video_size 640x480", "" })
+        {
+            var (exit, log) = await RunAsync(ffmpegPath,
+                $"-hide_banner -loglevel error -rtbufsize 64M -f dshow {options} -i video={Quote(name)} -frames:v 5 -f null -",
+                TimeSpan.FromSeconds(12));
+            if (exit == 0) return (WebcamOptions[name] = options, "");
+            error = log;
+        }
+        return (null, error);
     }
 
     public static string Quote(string path) => "\"" + path.Replace("\"", "\\\"") + "\"";
