@@ -28,6 +28,9 @@ public sealed class RecordingSettings
     /// <summary>Monitor number for Desktop Duplication, -1 when it cannot capture this monitor.</summary>
     public int MonitorIndex { get; set; }
 
+    /// <summary>Graphics card the monitor is connected to, when the PC has more than one. -1 = there is only one.</summary>
+    public int MonitorAdapter { get; set; } = -1;
+
     /// <summary>Position of that monitor on the desktop, and its Windows handle.</summary>
     public Rectangle MonitorBounds { get; set; }
     public IntPtr MonitorHandle { get; set; }
@@ -62,6 +65,9 @@ public sealed class RecordingSettings
     public RecordingSettings Clone() => (RecordingSettings)MemberwiseClone();
 
     public bool RecordMicrophone { get; set; } = true;
+
+    /// <summary>Remove noise and make the voice full and even, see <see cref="VoiceCleaner"/>. Done when saving.</summary>
+    public bool ClearVoice { get; set; } = true;
     public string? MicrophoneDeviceId { get; set; }
     public double MicrophoneVolume { get; set; } = 1.0; // 0.0 - 1.5
 
