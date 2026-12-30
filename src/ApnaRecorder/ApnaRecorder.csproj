@@ -8,7 +8,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <AssemblyName>ApnaRecorder</AssemblyName>
     <RootNamespace>ApnaRecorder</RootNamespace>
-    <Version>0.6.1</Version>
+    <Version>0.6.2</Version>
     <Product>ApnaRecorder</Product>
     <Company>ApnaRecorder contributors</Company>
     <Copyright>MIT licence, ApnaRecorder contributors</Copyright>
@@ -28,6 +28,8 @@
   <ItemGroup>
     <!-- NAudio: MIT licence. WASAPI microphone + system-audio (loopback) capture. -->
     <PackageReference Include="NAudio" Version="2.2.1" />
+    <!-- Finds the person in the webcam picture, see THIRD-PARTY-NOTICES.md -->
+    <EmbeddedResource Include="person.model" LogicalName="person.model" />
   </ItemGroup>
 
 </Project>
