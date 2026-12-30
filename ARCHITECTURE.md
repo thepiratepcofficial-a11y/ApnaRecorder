@@ -71,8 +71,35 @@ buttons are painted, not controls, and act on mouse down.
 
 The capture always records the full picture. `RecorderEngine` stores only time and place of each
 zoom. On Stop, `ZoomRenderer` cuts the video at key frames around the zoomed ranges,
-renders only those with `zoompan`, and joins everything with stream copy. The parts must have the same
-H.264 header (`Mp4Header.AvcConfig`); if they do not, the whole segment is rendered.
+renders only those with `zoompan` (pieces of about 10 seconds side by side, because the filter uses one core), and joins everything with stream copy. The parts must have the same
+H.264 header (`Mp4File.AvcConfig`); if they do not, the whole segment is rendered.
+
+### Editor
+
+- `EditorCore`: the edit is one immutable `EditState` (clips, overlays, sounds). Every action makes a new one; undo is the state before.
+- `EditorGraph`: turns any part of the time line into FFmpeg inputs and filters. Preview and export both use it, only the size
+  differs, so they look the same. Every lengthening filter (`apad`, `tpad`, `loop`) has a limit: endless ones sometimes never finished.
+- `EditorDraw`: text, stickers and images are painted by Windows (all languages, right-to-left too) and laid over the video.
+- `EditorLook`: all colour settings become one 25x25x25 colour table (`lut3d`).
+- `EditorPreview` / `PreviewScreen`: FFmpeg delivers pictures in exactly the screen pixels of the preview, at most 30 fps;
+  they are painted without scaling. The clock follows the speaker.
+- `EditExport`: parts that equal the original are copied from key frame to key frame (`Mp4File.KeyFrames`), the rest is calculated in
+  pieces, several at once. Copied and calculated pieces must have the same H.264 header, otherwise everything is calculated.
+
+### Clear voice
+
+`VoiceCleaner` is one filter chain with RNNoise (`arnndn`, weights in `voice.rnnn`). For recordings it runs once when saving, so it costs
+nothing while recording; the untouched microphone file is not kept.
+
+### Several graphics cards
+
+`SystemInterop.FindOutput` finds the card a monitor is connected to; ddagrab and gfxcapture get its number (`adapter`, our FFmpeg patch 0003).
+Without it, laptops with two cards could fall back to the slow GDI capture.
+
+### Messages while recording
+
+Never use Windows notifications while recording: they appear in the video, and behind the webcam preview. `NotePanel` is not recorded.
+`RecorderEngine` writes facts about the last recording to `%AppData%\ApnaRecorder\last-recording.txt`; nothing is sent anywhere.
 
 ### Sound sync
 
