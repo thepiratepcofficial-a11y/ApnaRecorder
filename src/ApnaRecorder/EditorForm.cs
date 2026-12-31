@@ -312,10 +312,8 @@ public sealed class EditorForm : Form
         _timeline.Select(new Pick(PickKind.Join, index));
         if (kind == Transition.None) return;
         PlayTransition(index);
-        // The most common reason for "nothing happens": one recording that was cut, with the same picture on both sides.
-        var (before, after) = (_project.Clips[index - 1], _project.Clips[index]);
-        if (kind is Transition.Dissolve or Transition.Grain && before.Media.File == after.Media.File && Math.Abs(after.In - before.Out) < 1)
-            Tell($"Both clips show the same picture here, so \"{LibraryPanel.NameOf(kind)}\" is hardly visible. Fade black, Slide, Circle or Zoom can be seen better.");
+        if (_project.State.OverlapAt(index) is > 0 and < 0.3)
+            Tell("One of the two clips is very short, so there is hardly any time for the transition.");
     }
 
     /// <summary>Plays from shortly before to shortly after a transition.</summary>
