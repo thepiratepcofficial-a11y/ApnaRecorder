@@ -17,6 +17,8 @@ It does not connect to the internet.
 | Webcam | While you record or test it, when it is switched on | Into your video file |
 | Videos, pictures and music you open in the editor | While you edit | Into the file you export |
 | Settings and a technical report about the last recording | When you use the program | In your Windows user folder |
+| A test of the screen capture (less than a second, no sound, no camera) | While the main window is open, when your PC or settings changed or a test failed before | In a temporary file that is deleted at once |
+| Screenshots | When you press Screenshot or its shortcut | Into a PNG file, and the clipboard if you want |
 
 ApnaRecorder records only after you press Start or its shortcut. It never records in secret, and it does not record what you type on the keyboard.
 Your own video shows whatever is on your screen, so look at it before you share it.
