@@ -664,6 +664,22 @@ public sealed class TimelineView : Control
                 TextRenderer.DrawText(g, $"{_shown.OverlapAt(i):0.0} s", small, line, ink, centred);
             }
         }
+        // No room for the name in the button? Then name and duration stand on the edge of the clips.
+        float labelsEnd = float.MinValue;
+        for (int i = 1; i < _shown.Clips.Count; i++)
+        {
+            if (_shown.Clips[i].Transition == Transition.None || JoinNamed(i)) continue;
+            string text = $"{LibraryPanel.NameOf(_shown.Clips[i].Transition)} {_shown.OverlapAt(i):0.0} s";
+            int w = TextRenderer.MeasureText(g, text, small, Size.Empty, TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix).Width + S(8);
+            float middle = X(_shown.StartOf(i) + _shown.OverlapAt(i) / 2);
+            var label = new RectangleF(Math.Clamp(middle - w / 2f, 0, Math.Max(0, Width - w)), _videoTop + _videoHeight - S(15), w, S(15));
+            if (middle < 0 || middle > Width || label.Left < labelsEnd) continue;
+            labelsEnd = label.Right + S(2);
+            using var plate = Round(label, S(4));
+            using var dark = new SolidBrush(Color.FromArgb(235, 28, 60, 105));
+            g.FillPath(dark, plate);
+            TextRenderer.DrawText(g, text, small, Rectangle.Round(label), Color.White, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding);
+        }
         if (_dropAt >= 0)
         {
             float x = X(_dropAt < _shown.Clips.Count ? _shown.StartOf(_dropAt) : _shown.Length);
