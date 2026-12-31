@@ -38,20 +38,33 @@ public static class CaptureCommand
         _ => "automatic"
     };
 
+    /// <summary>
+    /// Seen on this PC: Windows paints its own mouse pointer into the pictures of Desktop Duplication.
+    /// Then that way is not used any more when ApnaRecorder paints the pointer.
+    /// </summary>
+    public static bool PointerInPicture { get; set; }
+
     /// <summary>Methods worth trying for these settings, best first. Never empty.</summary>
     public static List<CaptureMethod> Candidates(RecordingSettings s)
     {
         var list = new List<CaptureMethod>();
-        bool win11 = Environment.OSVersion.Version.Build >= 22000; // older Windows draws a yellow border
+        int build = Environment.OSVersion.Version.Build;
         bool oneMonitor = s.Kind is CaptureKind.Monitor or CaptureKind.Region;
-        if (oneMonitor && s.MonitorIndex >= 0)
+        bool ownPointer = s.RecordCursor && s.EvenPointer;
+        bool avoidDuplication = PointerInPicture && (ownPointer || !s.RecordCursor);
+        // Older Windows draws a yellow border around the screen (not in the video), so there only when it is really needed.
+        bool windowsCapture = s.Kind != CaptureKind.AllMonitors && (build >= 22000 || build >= 19041 && avoidDuplication);
+        // ApnaRecorder paints the pointer itself, so the capture must deliver the screen without one. Only Windows
+        // Graphics Capture promises that. With Desktop Duplication Windows may paint its own pointer into the picture.
+        if (windowsCapture && (ownPointer || avoidDuplication)) list.Add(CaptureMethod.WgcCopy);
+        if (oneMonitor && s.MonitorIndex >= 0 && !avoidDuplication)
         {
             // The pointer can only be painted in normal memory.
-            if (Ffmpeg.AcceptsGpuFrames(s.Encoder!) && !s.WebcamEnabled && !(s.RecordCursor && s.EvenPointer)) list.Add(CaptureMethod.GpuDirect);
+            if (Ffmpeg.AcceptsGpuFrames(s.Encoder!) && !s.WebcamEnabled && !ownPointer) list.Add(CaptureMethod.GpuDirect);
             list.Add(CaptureMethod.GpuCopy);
         }
-        if (win11 && s.Kind != CaptureKind.AllMonitors) list.Add(CaptureMethod.WgcCopy);
-        if (oneMonitor && s.MonitorIndex >= 0) list.Add(CaptureMethod.CpuConvert);
+        if (windowsCapture && !list.Contains(CaptureMethod.WgcCopy)) list.Add(CaptureMethod.WgcCopy);
+        if (oneMonitor && s.MonitorIndex >= 0 && !avoidDuplication) list.Add(CaptureMethod.CpuConvert);
         list.Add(CaptureMethod.Gdi);
         return list;
     }
