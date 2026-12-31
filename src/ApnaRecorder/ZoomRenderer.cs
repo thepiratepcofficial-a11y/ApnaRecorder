@@ -146,6 +146,7 @@ public static class ZoomRenderer
         IReadOnlyList<(double From, double To)> camVisible, Action<double> progress)
     {
         var graph = new StringBuilder();
+        string mask = "";
         graph.Append($"[0:v]fps={s.Fps}");
         string zoom = $"zoompan=z='{w}/({Glide(startView, steps, piece, r => r.Width)})':" +
                       $"x='{Glide(startView, steps, piece, r => r.X)}':y='{Glide(startView, steps, piece, r => r.Y)}':" +
@@ -153,8 +154,19 @@ public static class ZoomRenderer
         // Only while the camera was really on; otherwise a piece of the unzoomed screen would stick there.
         var shown = camVisible.Where(v => v.To > piece.Start && v.From < piece.End).ToList();
         if (cam is { } c && shown.Count > 0)
-            graph.Append($",split[full][camsrc];[camsrc]crop={c.Width}:{c.Height}:{c.X}:{c.Y}[cam];[full]{zoom}[z];[z][cam]overlay={c.X}:{c.Y}" +
+        {
+            string cut = "";
+            if (s.WebcamLook.HasOutline && s.WebcamLook.Shape is not (OverlayMask.Rectangle or OverlayMask.Square))
+            {
+                // Around a round picture the zoomed screen has to be visible.
+                var file = piece.Rendered + ".mask";
+                await File.WriteAllBytesAsync(file, EditorShape.Mask(new Overlay { Mask = s.WebcamLook.Shape }, c.Width, c.Height));
+                mask = $"-f rawvideo -pixel_format gray -video_size {c.Width}x{c.Height} -framerate {s.Fps} -i {Ffmpeg.Quote(file)} ";
+                cut = ",format=yuva420p[whole];[whole][1:v]alphamerge";
+            }
+            graph.Append($",split[full][camsrc];[camsrc]crop={c.Width}:{c.Height}:{c.X}:{c.Y}{cut}[cam];[full]{zoom}[z];[z][cam]overlay={c.X}:{c.Y}" +
                          $":enable='{EnableDuring(shown, piece.Start)}'");
+        }
         else
             graph.Append("," + zoom);
         graph.Append($",format={Ffmpeg.InputPixelFormat(s.Encoder!)},{CaptureCommand.ColourTags(method)}[v]");
@@ -162,7 +174,7 @@ public static class ZoomRenderer
         // Long zoom paths do not fit on a command line, so the filter goes through a file.
         var graphFile = piece.Rendered + ".txt";
         await File.WriteAllTextAsync(graphFile, graph.ToString());
-        await RunOrThrow(ffmpeg, $"-hide_banner -loglevel error -nostats -progress pipe:1 -y -i {Ffmpeg.Quote(piece.File)} " +
+        await RunOrThrow(ffmpeg, $"-hide_banner -loglevel error -nostats -progress pipe:1 -y -i {Ffmpeg.Quote(piece.File)} {mask}" +
             $"-/filter_complex {Ffmpeg.Quote(graphFile)} -map \"[v]\" -fps_mode cfr -r {s.Fps} " +
             $"{CaptureCommand.EncoderArgs(s, w, h)}-an {Ffmpeg.Quote(piece.Rendered!)}", progress);
     }
