@@ -73,11 +73,7 @@ public sealed class EditorGraph
             else if (over > 0 && c.Overlap > 0)
             {
                 over = Math.Min(over, n);
-                string kind = s.Clips[c.Index].Transition switch
-                {
-                    Transition.FadeBlack => "fadeblack", Transition.FadeWhite => "fadewhite", Transition.Wipe => "wipeleft",
-                    Transition.Slide => "slideleft", _ => "fade"
-                };
+                string kind = FilterName(s.Clips[c.Index].Transition);
                 string mixed = Name("x");
                 Filter($"[{all}][{part}]xfade=transition={kind}:duration={over / (double)fps:0.######}:offset={(length - over) / (double)fps:0.######}[{mixed}]");
                 (all, length) = (mixed, length - over + n);
@@ -92,8 +88,10 @@ public sealed class EditorGraph
 
         foreach (var o in s.Overlays.Where(o => o.Kind == OverlayKind.Video && o.Start < end && o.End > begin))
             all = AddVideo(all!, o, begin, end, canvas, fps, matrix);
+        foreach (var o in s.Overlays.Where(o => o.Kind == OverlayKind.Blur && o.Start < end && o.End > begin))
+            all = AddBlur(all!, o, begin, end, canvas, fps);
         if (pictures)
-            foreach (var o in s.Overlays.Where(o => o.Kind != OverlayKind.Video && o.Start < end && o.End > begin))
+            foreach (var o in s.Overlays.Where(o => o.Kind is not (OverlayKind.Video or OverlayKind.Blur) && o.Start < end && o.End > begin))
                 all = AddPicture(all!, o, begin, end, canvas, fps, matrix);
 
         int skip = Frame(from);
@@ -169,6 +167,38 @@ public sealed class EditorGraph
         string name = $"look{_looks.Count}.cube";
         look.WriteCube(Path.Combine(_folder, name));
         return _looks[look] = name;
+    }
+
+    public static string FilterName(Transition kind) => kind switch
+    {
+        Transition.FadeBlack => "fadeblack", Transition.FadeWhite => "fadewhite", Transition.Wipe => "wipeleft", Transition.WipeRight => "wiperight",
+        Transition.Slide => "slideleft", Transition.SlideRight => "slideright", Transition.SlideUp => "slideup", Transition.ZoomIn => "zoomin",
+        Transition.Circle => "circleopen", Transition.Blur => "hblur", Transition.Pixels => "pixelize", Transition.Grain => "dissolve", _ => "fade"
+    };
+
+    /// <summary>The hidden area in even pixels, always inside the picture.</summary>
+    public static Rectangle BlurArea(Overlay o, Size canvas)
+    {
+        int w = CaptureCommand.Even(Math.Clamp((int)Math.Round(o.Width * canvas.Width), 8, canvas.Width)), h = CaptureCommand.Even(Math.Clamp((int)Math.Round(o.Height * canvas.Height), 8, canvas.Height));
+        int x = Math.Clamp((int)Math.Round(o.X * canvas.Width - w / 2.0), 0, canvas.Width - w), y = Math.Clamp((int)Math.Round(o.Y * canvas.Height - h / 2.0), 0, canvas.Height - h);
+        return new Rectangle(x / 2 * 2, y / 2 * 2, w, h);
+    }
+
+    /// <summary>
+    /// Hides a part of the picture. It is first made very small: what is averaged away there cannot be
+    /// brought back by sharpening the finished video.
+    /// </summary>
+    private string AddBlur(string below, Overlay o, double begin, double end, Size canvas, int fps)
+    {
+        var a = BlurArea(o, canvas);
+        double square = Math.Min(canvas.Width, canvas.Height) * (0.008 + 0.05 * o.Strength); // size of one square, or of the blur
+        int w = Math.Max(2, (int)Math.Round(a.Width / square)), h = Math.Max(2, (int)Math.Round(a.Height / square));
+        string main = Name("k"), part = Name("k"), hidden = Name("k"), result = Name("x");
+        double from = Math.Max(begin, o.Start), to = Math.Min(end, o.End);
+        Filter($"[{below}]split[{main}][{part}]");
+        Filter($"[{part}]crop={a.Width}:{a.Height}:{a.X}:{a.Y},format=yuv444p,scale={w}:{h}:flags=area,scale={a.Width}:{a.Height}:flags={(o.Squares ? "neighbor" : "bicubic")},setsar=1,format=yuv420p[{hidden}]");
+        Filter($"[{main}][{hidden}]overlay={a.X}:{a.Y}:format=yuv420:enable='between(t,{from - begin - 0.001:0.####},{to - begin - 0.5 / fps:0.####})'[{result}]");
+        return result;
     }
 
     private string AddVideo(string below, Overlay o, double begin, double end, Size canvas, int fps, string matrix)
