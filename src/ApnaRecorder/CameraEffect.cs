@@ -4,10 +4,52 @@ namespace ApnaRecorder;
 
 public enum CameraBackground { Original, Blur, Colour }
 
-/// <summary>What happens to the room behind the person in the webcam picture.</summary>
+/// <summary>What happens to the room behind the person in the webcam picture, and the outline of the picture.</summary>
 public sealed record CameraLook(CameraBackground Background, Color Colour)
 {
+    /// <summary>Decides the size of the picture too, so it cannot change while recording.</summary>
+    public OverlayMask Shape { get; init; }
+    /// <summary>0 = none, 1 = thin, 2 = thick.</summary>
+    public int Border { get; init; }
+    public Color BorderColour { get; init; } = Color.White;
+
+    /// <summary>Outline and border do not change with the background.</summary>
+    public bool SameOutline(CameraLook other) => Shape == other.Shape && Border == other.Border && BorderColour == other.BorderColour;
+    public bool HasOutline => Shape is OverlayMask.Rounded or OverlayMask.Circle or OverlayMask.Oval || Border > 0;
+    public bool IsEqualSided => Shape is OverlayMask.Circle or OverlayMask.Square;
     public static readonly CameraLook Original = new(CameraBackground.Original, Color.FromArgb(0, 120, 90));
+}
+
+/// <summary>Cuts the webcam picture to a circle, oval, ... and paints its border. Calculated once, then only applied.</summary>
+public sealed class CameraOutline
+{
+    private readonly byte[] _visible, _border;
+    private readonly byte[] _colour;
+    public CameraLook Look { get; }
+
+    public CameraOutline(CameraLook look, Size size)
+    {
+        Look = look;
+        _visible = EditorShape.Mask(new Overlay { Mask = look.Shape }, size.Width, size.Height);
+        _border = new byte[_visible.Length];
+        _colour = new[] { look.BorderColour.B, look.BorderColour.G, look.BorderColour.R };
+        if (look.Border <= 0) return;
+        double thick = Math.Max(2, Math.Min(size.Width, size.Height) * (look.Border == 1 ? 0.022 : 0.045));
+        for (int y = 0; y < size.Height; y++)
+            for (int x = 0; x < size.Width; x++)
+                _border[y * size.Width + x] = (byte)Math.Round(Math.Clamp(EditorShape.Distance(look.Shape, x + 0.5, y + 0.5, size.Width, size.Height) + thick + 0.5, 0, 1) * 255);
+    }
+
+    public void Apply(byte[] picture)
+    {
+        for (int i = 0, p = 0; i < _visible.Length; i++, p += 4)
+        {
+            int b = _border[i];
+            if (b > 0)
+                for (int c = 0; c < 3; c++) picture[p + c] = (byte)((picture[p + c] * (255 - b) + _colour[c] * b + 127) / 255);
+            picture[p + 3] = _visible[i];
+        }
+    }
 }
 
 /// <summary>
