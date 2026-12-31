@@ -21,7 +21,7 @@ public static class EditorDraw
 
     /// <summary>Two items with the same key have the same picture.</summary>
     public static Overlay PictureKey(Overlay o) => o with
-    { Id = Guid.Empty, Start = 0, Length = 0, X = 0, Y = 0, Opacity = 1, FadeIn = 0, FadeOut = 0, Motion = TextMotion.None };
+    { Id = Guid.Empty, Group = Guid.Empty, Start = 0, Length = 0, X = 0, Y = 0, Opacity = 1, FadeIn = 0, FadeOut = 0, Motion = TextMotion.None };
 
     /// <summary>Top left corner of the picture at this moment (movement included), in canvas pixels.</summary>
     public static PointF Place(Overlay o, SizeF picture, SizeF canvas, double time)
@@ -113,13 +113,13 @@ public static class EditorDraw
 
     private static Bitmap Shape(Overlay o, Size canvas)
     {
-        double shape = o.Shape switch { ShapeKind.Arrow => 0.5, ShapeKind.Box => 0.62, ShapeKind.Highlight => 0.22, ShapeKind.Bubble => 0.7, _ => 1.0 };
-        int w = Math.Max(8, (int)Math.Round(o.Width * canvas.Width)), h = Math.Max(8, (int)Math.Round(w * shape));
+        double shape = o.Shape switch { ShapeKind.Arrow => 0.5, ShapeKind.Box => 0.62, ShapeKind.Highlight => 0.22, ShapeKind.Bubble => 0.7, ShapeKind.Bar => 0.3, ShapeKind.Line => 0.06, ShapeKind.Pointer => 1.4, _ => 1.0 };
+        int w = Math.Max(8, (int)Math.Round(o.Width * canvas.Width)), h = Math.Max(4, (int)Math.Round(o.Height > 0 ? o.Height * canvas.Height : w * shape));
         var picture = new Bitmap(w, h, PixelFormat.Format32bppArgb);
         picture.SetResolution(96, 96);
         using var g = Graphics.FromImage(picture);
         g.SmoothingMode = SmoothingMode.AntiAlias;
-        float t = Math.Max(2, w * 0.05f), m = t * 0.75f; // line thickness, margin
+        float t = Math.Max(2, o.Height > 0 ? Math.Min(canvas.Width, canvas.Height) * 0.009f : w * 0.05f), m = t * 0.75f; // line thickness, margin
         using var pen = new Pen(o.Colour, t) { LineJoin = LineJoin.Round, StartCap = LineCap.Round, EndCap = LineCap.Round };
         using var brush = new SolidBrush(o.Colour);
         PointF P(double x, double y) => new((float)(x * w), (float)(y * h));
@@ -150,12 +150,57 @@ public static class EditorDraw
                     g.FillPath(brush, heart);
                 }
                 break;
+            case ShapeKind.Bar: g.FillRectangle(brush, 0, 0, w, h); break;
+            case ShapeKind.Line: pen.Width = Math.Max(2, h * 0.6f); g.DrawLine(pen, h * 0.5f, h * 0.5f, w - h * 0.5f, h * 0.5f); break;
+            case ShapeKind.Pointer: // mouse pointer
+                using (var edge = new Pen(Color.Black, Math.Max(1.5f, w * 0.07f)) { LineJoin = LineJoin.Round })
+                {
+                    var arrow = new[] { P(0.06, 0.04), P(0.06, 0.80), P(0.30, 0.61), P(0.47, 0.96), P(0.66, 0.88), P(0.50, 0.55), P(0.88, 0.55) };
+                    g.FillPolygon(brush, arrow);
+                    g.DrawPolygon(edge, arrow);
+                }
+                break;
+            case ShapeKind.Play:
+                g.FillEllipse(brush, 0, 0, w - 1, h - 1);
+                g.FillPolygon(Brushes.White, new[] { P(0.38, 0.27), P(0.38, 0.73), P(0.76, 0.50) });
+                break;
+            case ShapeKind.Bell:
+                using (var bell = new GraphicsPath())
+                {
+                    bell.AddBezier(P(0.12, 0.76), P(0.30, 0.60), P(0.16, 0.14), P(0.5, 0.12));
+                    bell.AddBezier(P(0.5, 0.12), P(0.84, 0.14), P(0.70, 0.60), P(0.88, 0.76));
+                    bell.CloseFigure();
+                    g.FillPath(brush, bell);
+                }
+                g.FillEllipse(brush, 0.43f * w, 0.02f * h, 0.14f * w, 0.14f * h);
+                g.FillPie(brush, 0.38f * w, 0.70f * h, 0.24f * w, 0.24f * h, 0, 180);
+                break;
+            case ShapeKind.Question: Sign("?", Brushes.White, circle: true); break;
+            case ShapeKind.Warning: Sign("!", Brushes.Black, circle: false); break;
             case ShapeKind.Bubble:
                 using (var body = Rounded(new RectangleF(0, 0, w, h * 0.78f), w * 0.12f)) g.FillPath(brush, body);
                 g.FillPolygon(brush, new[] { P(0.18, 0.74), P(0.42, 0.74), P(0.14, 0.99) });
                 break;
         }
         return picture;
+
+        void Sign(string letter, Brush ink, bool circle)
+        {
+            if (circle) g.FillEllipse(brush, 0, 0, w - 1, h - 1);
+            else using (var round = new Pen(o.Colour, w * 0.08f) { LineJoin = LineJoin.Round })
+            {
+                var triangle = new[] { P(0.5, 0.10), P(0.94, 0.90), P(0.06, 0.90) };
+                g.FillPolygon(brush, triangle);
+                g.DrawPolygon(round, triangle);
+            }
+            using var path = new GraphicsPath();
+            using var family = Family("Segoe UI");
+            path.AddString(letter, family, (int)FontStyle.Bold, h * 0.7f, PointF.Empty, StringFormat.GenericTypographic);
+            var size = path.GetBounds();
+            using var move = new Matrix(1, 0, 0, 1, w * 0.5f - size.X - size.Width / 2, h * (circle ? 0.5f : 0.60f) - size.Y - size.Height / 2);
+            path.Transform(move);
+            g.FillPath(ink, path);
+        }
     }
 
     private static GraphicsPath Rounded(RectangleF r, float radius)
