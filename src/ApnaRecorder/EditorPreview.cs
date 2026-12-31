@@ -86,7 +86,8 @@ public sealed class EditorPreview : IDisposable
 
     // ---------------------------------------------------------------- playing
 
-    public void Play(EditState state, double from, bool sound = true)
+    /// <param name="until">Stop there; null = at the end.</param>
+    public void Play(EditState state, double from, bool sound = true, double? until = null)
     {
         Stop();
         if (state.Clips.Count == 0) return;
@@ -94,7 +95,7 @@ public sealed class EditorPreview : IDisposable
         var size = PictureSize;
         new Thread(() =>
         {
-            try { PlayAll(state, from, size, sound, cancel); }
+            try { PlayAll(state, from, Math.Min(state.Length, until ?? state.Length), size, sound, cancel); }
             catch { /* preview only */ }
             _ui.Post(_ =>
             {
@@ -106,7 +107,7 @@ public sealed class EditorPreview : IDisposable
     }
 
     /// <summary>The time line is played in parts of a few clips, so a video with 100 cuts does not open 100 files at once.</summary>
-    private static List<(double From, double To)> Parts(EditState state, double from)
+    private static List<(double From, double To)> Parts(EditState state, double from, double until)
     {
         var result = new List<(double, double)>();
         double at = from;
@@ -114,23 +115,24 @@ public sealed class EditorPreview : IDisposable
         for (int i = 0; i < state.Clips.Count; i++)
         {
             double start = state.StartOf(i);
+            if (start >= until) break;
             if (start <= at || ++clips < 6) continue;
             result.Add((at, start));
             at = start;
             clips = 0;
         }
-        result.Add((at, state.Length));
+        result.Add((at, until));
         return result;
     }
 
     private sealed record Shown(Bitmap Picture, double Time);
 
-    private void PlayAll(EditState state, double from, Size size, bool withSound, CancellationTokenSource cancel)
+    private void PlayAll(EditState state, double from, double until, Size size, bool withSound, CancellationTokenSource cancel)
     {
         var ct = cancel.Token;
         int fps = Math.Min(MaxFps, state.Fps);
         from = Math.Round(from * fps) / fps;
-        var parts = Parts(state, from);
+        var parts = Parts(state, from, until);
         var processes = new ConcurrentBag<Process>();
         var folders = new ConcurrentBag<string>();
         Process Open(Action<EditorGraph> build, string output)
@@ -177,7 +179,7 @@ public sealed class EditorPreview : IDisposable
         {
             if (withSound && EditorGraph.HasSound(state))
             {
-                var sound = Open(g => g.Audio(from, state.Length), "-map \"[a]\" -vn -ac 2 -ar 48000 -c:a pcm_s16le -f s16le pipe:1");
+                var sound = Open(g => g.Audio(from, until), "-map \"[a]\" -vn -ac 2 -ar 48000 -c:a pcm_s16le -f s16le pipe:1");
                 speaker = TryOpenSpeaker(sound.StandardOutput.BaseStream);
             }
             Stopwatch? clock = null;
