@@ -12,13 +12,13 @@ public readonly record struct Pick(PickKind Kind, int Index = -1, Guid Id = defa
 
 /// <summary>
 /// Time line with one lane for the videos, and lanes for text, stickers and sound that appear when needed.
-/// Scale on top: click = go there, drag = select a part. Clip: click = select, drag = other place in the
+/// Strip on top: drag = select a part (yellow), drag its ends or its middle to change it. Scale below it: click or drag = go there. Clip: click = select, drag = other place in the
 /// order, drag at an end = shorten. Other items: drag = move, drag at an end = shorter or longer.
 /// Ctrl + click or a frame drawn in the empty area selects several. A group is always selected as a whole.
 /// </summary>
 public sealed class TimelineView : Control
 {
-    private enum Drag { None, Range, Clip, ClipLeft, ClipRight, Item, ItemLeft, ItemRight, Frame }
+    private enum Drag { None, Range, RangeLeft, RangeRight, RangeMove, Needle, Clip, ClipLeft, ClipRight, Item, ItemLeft, ItemRight, Frame }
 
     private EditState _state = new();   // as it is saved
     private EditState _shown = new();   // with the change that is being dragged
@@ -61,13 +61,17 @@ public sealed class TimelineView : Control
         SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw | ControlStyles.Selectable, true);
         BackColor = Color.FromArgb(24, 24, 29);
         Controls.Add(_scroll);
-        _scroll.Scroll += (_, e) => { _left = e.NewValue / _perSecond; Invalidate(); };
+        _scroll.Scroll += (_, e) => { _left = e.NewValue / _perSecond; Redraw(); };
     }
 
     private float Dpi => DeviceDpi / 96f;
     private int S(double v) => (int)Math.Round(v * Dpi);
     private int Side => S(12);
-    private int RulerHeight => S(26);
+    /// <summary>The strip at the top in which a part is selected.</summary>
+    private int StripHeight => S(24);
+    private int RulerHeight => StripHeight + S(27);
+    /// <summary>Width of the places where an end can be taken with the mouse.</summary>
+    private int GrabWidth => S(12);
 
     // ---------------------------------------------------------------- layout
 
@@ -167,7 +171,7 @@ public sealed class TimelineView : Control
             var o = _shown.Sounds[i];
             _boxes.Add(new Box(new Pick(PickKind.Sound, -1, o.Id), new RectangleF(X(o.Start), _videoTop + _videoHeight + gap + sound[i] * (lane + gap), Math.Max(4, X(o.End) - X(o.Start)), lane), o.Start, o.End));
         }
-        Invalidate();
+        Redraw();
     }
 
     private float X(double seconds) => (float)(Side + (seconds - _left) * _perSecond);
@@ -212,13 +216,36 @@ public sealed class TimelineView : Control
 
     public void SetPosition(double seconds, bool follow = false)
     {
+        NeedleChanged();
         _position = Math.Clamp(seconds, 0, _state.Length);
+        NeedleChanged();
         if (follow && !_fitAll && (X(_position) > Width - S(40) || X(_position) < Side))
         {
             _left = _position - S(40) / _perSecond;
             LayOut();
         }
+    }
+
+    /// <summary>Only the red line moved: the rest of the time line does not have to be painted again. That keeps it even while playing.</summary>
+    private void NeedleChanged()
+    {
+        int x = (int)X(_position), half = S(12);
+        Invalidate(new Rectangle(x - half, 0, 2 * half, Height));
+    }
+
+    private Bitmap? _layer; // everything except the red line
+    private bool _layerOld = true;
+
+    private void Redraw()
+    {
+        _layerOld = true;
         Invalidate();
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing) _layer?.Dispose();
+        base.Dispose(disposing);
     }
 
     /// <param name="alone">Only this one, although it belongs to a group.</param>
@@ -238,7 +265,7 @@ public sealed class TimelineView : Control
         _primary = IdOf(primary);
         Selected = primary;
         SelectionChanged?.Invoke();
-        Invalidate();
+        Redraw();
     }
 
     public void SelectAll()
@@ -261,7 +288,7 @@ public sealed class TimelineView : Control
         if (range is { } s) range = s.To < s.From ? (s.To, s.From) : s;
         Range = range is { } r && r.To - r.From >= 0.05 ? (Math.Max(0, r.From), Math.Min(_state.Length, r.To)) : null;
         RangeChanged?.Invoke();
-        Invalidate();
+        Redraw();
     }
 
     // -------------------------------------------------------------- mouse
@@ -321,18 +348,18 @@ public sealed class TimelineView : Control
     {
         if (_hint == hint && _hintJoin == join) return;
         (_hint, _hintJoin) = (hint, join);
-        Invalidate();
+        Redraw();
     }
 
     private Box? At(Point p, out Drag drag)
     {
         // The selected item first: its ends stay reachable when items touch each other.
-        var hits = _boxes.Where(b => RectangleF.Inflate(b.Area, S(3), 0).Contains(p)).OrderByDescending(b => b.Pick == Selected).ThenByDescending(b => b.Area.Contains(p)).ToList();
+        var hits = _boxes.Where(b => RectangleF.Inflate(b.Area, S(5), 0).Contains(p)).OrderByDescending(b => b.Pick == Selected).ThenByDescending(b => b.Area.Contains(p)).ToList();
         var box = hits.FirstOrDefault();
         drag = Drag.None;
         if (box == null) return null;
         bool clip = box.Pick.Kind == PickKind.Clip;
-        float edge = Math.Min(S(7), box.Area.Width / 4);
+        float edge = Math.Min(GrabWidth, box.Area.Width / 3);
         drag = p.X < box.Area.Left + edge ? clip ? Drag.ClipLeft : Drag.ItemLeft
             : p.X > box.Area.Right - edge ? clip ? Drag.ClipRight : Drag.ItemRight
             : clip ? Drag.Clip : Drag.Item;
@@ -355,9 +382,17 @@ public sealed class TimelineView : Control
         _grabTime = Math.Clamp(Seconds(e.X), 0, _state.Length);
         _reduce = false;
         bool more = ModifierKeys.HasFlag(Keys.Control);
-        if (e.Y < RulerHeight)
+        if (e.Y < StripHeight + S(3) && RangeAt(e.X) is var part && (part != Drag.None || e.Y < StripHeight))
         {
-            _drag = Drag.Range;
+            _drag = part == Drag.None ? Drag.Range : part;
+            _grabRange = Range;
+            if (_drag == Drag.Range) GoTo(_grabTime);
+            Redraw();
+            return;
+        }
+        if (e.Y < RulerHeight || OnNeedle(e.Location))
+        {
+            _drag = Drag.Needle;
             GoTo(_grabTime);
             return;
         }
@@ -384,6 +419,37 @@ public sealed class TimelineView : Control
         if (_drag is Drag.Clip or Drag.Item) GoTo(_grabTime);
     }
 
+    private (double From, double To)? _grabRange;
+
+    /// <summary>Which part of the yellow selection is under the mouse. The ends can be taken from both sides.</summary>
+    private Drag RangeAt(int x)
+    {
+        if (Range is not { } r) return Drag.None;
+        float a = X(r.From), b = X(r.To), inside = Math.Min(GrabWidth, (b - a) / 3);
+        if (x >= a - GrabWidth && x <= a + inside) return Drag.RangeLeft;
+        if (x >= b - inside && x <= b + GrabWidth) return Drag.RangeRight;
+        return x > a && x < b ? Drag.RangeMove : Drag.None;
+    }
+
+    /// <summary>The head of the red line, in the scale.</summary>
+    private bool OnNeedle(Point p) => p.Y >= StripHeight && p.Y < RulerHeight + S(4) && Math.Abs(p.X - X(_position)) <= S(10);
+
+    private void DragRange(double by)
+    {
+        if (_grabRange is not { } r) return;
+        if (_drag == Drag.RangeMove)
+        {
+            double start = Math.Clamp(r.From + by, 0, Math.Max(0, _state.Length - (r.To - r.From)));
+            SetRange((start, start + (r.To - r.From)));
+            GoTo(start);
+            return;
+        }
+        bool left = _drag == Drag.RangeLeft;
+        double end = Math.Clamp(Snap((left ? r.From : r.To) + by, true, needle: false), 0, _state.Length);
+        SetRange(left ? (Math.Min(end, r.To - 0.1), r.To) : (r.From, Math.Max(end, r.From + 0.1)));
+        GoTo(left ? Range?.From ?? end : Range?.To ?? end); // the picture shows where the cut will be
+    }
+
     private void GoTo(double time)
     {
         SetPosition(time);
@@ -391,9 +457,10 @@ public sealed class TimelineView : Control
     }
 
     /// <summary>Nearby clip borders, item ends and the red line attract what is dragged.</summary>
-    private double Snap(double time, bool dragging = false)
+    private double Snap(double time, bool dragging = false, bool needle = true)
     {
-        var places = new List<double> { 0, _position };
+        var places = new List<double> { 0 };
+        if (needle) places.Add(_position);
         for (int i = 0; i < _state.Clips.Count; i++) places.Add(_state.EndOf(i));
         places.AddRange(_state.Overlays.Where(o => !dragging || !_ids.Contains(o.Id)).SelectMany(o => new[] { o.Start, o.End }));
         places.AddRange(_state.Sounds.Where(o => !dragging || !_ids.Contains(o.Id)).SelectMany(o => new[] { o.Start, o.End }));
@@ -405,8 +472,13 @@ public sealed class TimelineView : Control
     {
         if (_drag == Drag.None)
         {
-            At(e.Location, out var would);
-            Cursor = JoinAt(e.Location) > 0 ? Cursors.Hand : e.Y < RulerHeight ? Cursors.IBeam : would is Drag.ClipLeft or Drag.ClipRight or Drag.ItemLeft or Drag.ItemRight ? Cursors.SizeWE
+            var box = At(e.Location, out var would);
+            var part = e.Y < StripHeight + S(3) ? RangeAt(e.X) : Drag.None;
+            // The handle under the mouse is brighter.
+            var hover = JoinAt(e.Location) > 0 || e.Y < RulerHeight ? (part, Pick.None) : (would, box?.Pick ?? Pick.None);
+            if (hover != _hover) { _hover = hover; Redraw(); }
+            Cursor = JoinAt(e.Location) > 0 ? Cursors.Hand : part is Drag.RangeLeft or Drag.RangeRight ? Cursors.SizeWE : part == Drag.RangeMove ? Cursors.SizeAll
+                : e.Y < StripHeight ? Cursors.IBeam : e.Y < RulerHeight ? Cursors.Hand : would is Drag.ClipLeft or Drag.ClipRight or Drag.ItemLeft or Drag.ItemRight ? Cursors.SizeWE
                 : would == Drag.None ? Cursors.Default : Cursors.Hand;
             return;
         }
@@ -425,16 +497,26 @@ public sealed class TimelineView : Control
                 if (moved) SetRange((_grabTime, now));
                 GoTo(now);
                 break;
-            case Drag.Frame: Invalidate(); break;
+            case Drag.RangeLeft or Drag.RangeRight or Drag.RangeMove when moved: DragRange(by); break;
+            case Drag.Needle: GoTo(Math.Clamp(now, 0, _state.Length)); break;
+            case Drag.Frame: Redraw(); break;
             case Drag.Clip when moved:
                 int target = 0;
                 while (target < _state.Clips.Count && now > (_state.StartOf(target) + _state.EndOf(target)) / 2) target++;
                 _dropAt = target;
-                Invalidate();
+                Redraw();
                 break;
             case Drag.ClipLeft or Drag.ClipRight when moved && _clip != null: DragClipEnd(by); break;
             case Drag.Item or Drag.ItemLeft or Drag.ItemRight when moved && _item != null: DragItem(by); break;
         }
+    }
+
+    private (Drag Part, Pick Pick) _hover = (Drag.None, Pick.None);
+
+    protected override void OnMouseLeave(EventArgs e)
+    {
+        base.OnMouseLeave(e);
+        if (_hover != (Drag.None, Pick.None)) { _hover = (Drag.None, Pick.None); Redraw(); }
     }
 
     private Clip? _newClip;
@@ -542,6 +624,7 @@ public sealed class TimelineView : Control
     public bool CancelDrag()
     {
         if (_drag == Drag.None) return false;
+        if (_drag is Drag.RangeLeft or Drag.RangeRight or Drag.RangeMove) SetRange(_grabRange);
         _drag = Drag.None;
         _dropAt = -1;
         (_clip, _newClip, _item, _newItems) = (null, null, null, null);
@@ -556,7 +639,48 @@ public sealed class TimelineView : Control
 
     protected override void OnPaint(PaintEventArgs e)
     {
-        var g = e.Graphics;
+        if (Width < 1 || Height < 1) return;
+        if (_layer == null || _layer.Size != ClientSize) { _layer?.Dispose(); _layer = new Bitmap(Width, Height, System.Drawing.Imaging.PixelFormat.Format32bppRgb); _layerOld = true; }
+        if (_layerOld)
+        {
+            using var paint = Graphics.FromImage(_layer);
+            paint.Clear(BackColor);
+            PaintLayer(paint);
+            _layerOld = false;
+        }
+        var part = Rectangle.Intersect(e.ClipRectangle, ClientRectangle);
+        e.Graphics.DrawImage(_layer, part, part, GraphicsUnit.Pixel);
+        if (_shown.Clips.Count > 0) PaintNeedle(e.Graphics);
+    }
+
+    private void PaintNeedle(Graphics g)
+    {
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        float p = X(_position), top = StripHeight + S(2);
+        using var needle = new Pen(Color.FromArgb(255, 70, 70), S(2));
+        g.DrawLine(needle, p, top + S(10), p, Height);
+        using var red = new SolidBrush(Color.FromArgb(255, 70, 70));
+        g.FillPolygon(red, new[] { new PointF(p - S(8), top), new PointF(p + S(8), top), new PointF(p + S(8), top + S(8)), new PointF(p, top + S(17)), new PointF(p - S(8), top + S(8)) });
+        using var grip = new Pen(Color.FromArgb(200, 255, 255, 255), 1.3f);
+        foreach (int x in new[] { -3, 0, 3 }) g.DrawLine(grip, p + S(x), top + S(3), p + S(x), top + S(8));
+    }
+
+    private static readonly Color Yellow = Color.FromArgb(255, 196, 0);
+
+    /// <summary>A handle that can be seen and taken easily.</summary>
+    private void PaintHandle(Graphics g, RectangleF area, bool bright)
+    {
+        using var path = Round(area, S(3));
+        using var fill = new SolidBrush(bright ? Color.White : Yellow);
+        g.FillPath(fill, path);
+        using var line = new Pen(Color.FromArgb(150, 60, 40, 0), S(1.5));
+        float x = area.X + area.Width / 2, cut = Math.Min(area.Height * 0.3f, S(18));
+        g.DrawLine(line, x - S(1.5), area.Top + cut, x - S(1.5), area.Bottom - cut);
+        g.DrawLine(line, x + S(1.5), area.Top + cut, x + S(1.5), area.Bottom - cut);
+    }
+
+    private void PaintLayer(Graphics g)
+    {
         g.SmoothingMode = SmoothingMode.AntiAlias;
         g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.ClearTypeGridFit;
         using var small = new Font("Segoe UI", 8);
@@ -575,21 +699,34 @@ public sealed class TimelineView : Control
         using (var line = new Pen(Color.FromArgb(70, 70, 80)))
         {
             for (long n = (long)(Math.Max(0, _left) / step * parts); n * step / parts <= _shown.Length + 0.001 && X(n * step / parts) < Width; n++)
-                g.DrawLine(line, X(n * step / parts), S(21), X(n * step / parts), RulerHeight - S(2));
+                g.DrawLine(line, X(n * step / parts), StripHeight + S(21), X(n * step / parts), RulerHeight - S(2));
             for (double t = Math.Floor(Math.Max(0, _left) / step) * step; t <= _shown.Length + 0.001 && X(t) < Width; t += step)
             {
-                g.DrawLine(line, X(t), S(17), X(t), RulerHeight - S(2));
-                g.DrawString(EditorForm.Time(t, step < 1), small, Brushes.Silver, X(t) + 1, S(1));
+                g.DrawLine(line, X(t), StripHeight + S(17), X(t), RulerHeight - S(2));
+                g.DrawString(EditorForm.Time(t, step < 1), small, Brushes.Silver, X(t) + 1, StripHeight + S(2));
             }
         }
 
+        using (var strip = new SolidBrush(Color.FromArgb(44, 44, 52))) g.FillRectangle(strip, Side, S(1), Math.Min(Width - 2 * Side, X(_shown.Length) - Side), StripHeight - S(2));
         if (Range is { } r)
-            using (var fill = new SolidBrush(Color.FromArgb(60, 255, 170, 40)))
-            using (var strong = new SolidBrush(Color.FromArgb(255, 170, 40)))
+        {
+            float a = X(r.From), b = X(r.To);
+            using var fill = new SolidBrush(Color.FromArgb(50, Yellow));
+            using var strong = new SolidBrush(Yellow);
+            g.FillRectangle(fill, a, StripHeight, b - a, Height);
+            g.FillRectangle(strong, a, S(1), b - a, StripHeight - S(2));
+            if (b - a > S(110))
+                TextRenderer.DrawText(g, $"Selected {EditorForm.Time(r.To - r.From)}", bold, Rectangle.Round(new RectangleF(a, S(1), b - a, StripHeight - S(2))), Color.Black,
+                    TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding);
+            foreach (var (x, side) in new[] { (a, Drag.RangeLeft), (b, Drag.RangeRight) })
             {
-                g.FillRectangle(fill, X(r.From), 0, X(r.To) - X(r.From), Height);
-                g.FillRectangle(strong, X(r.From), RulerHeight - S(6), X(r.To) - X(r.From), S(4));
+                using var edge = new Pen(Yellow, S(2));
+                g.DrawLine(edge, x, StripHeight, x, Height);
+                PaintHandle(g, new RectangleF(x - S(5), 0, S(10), StripHeight + S(3)), _drag == side || _hover.Part == side);
             }
+        }
+        else TextRenderer.DrawText(g, "Drag here to select a part", small, new Rectangle(Side, S(1), Math.Max(10, Math.Min(Width - 2 * Side, (int)X(_shown.Length) - Side)), StripHeight - S(2)), Color.FromArgb(150, 150, 160),
+            TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding | TextFormatFlags.EndEllipsis);
 
         var groups = EditProject.Members(_shown).Where(m => m.Group != Guid.Empty).ToList();
         var numbers = groups.Select(m => m.Group).Distinct().ToList();
@@ -608,15 +745,19 @@ public sealed class TimelineView : Control
             bool grouped = groupOf.TryGetValue(IdOf(b.Pick), out int number);
             if (grouped) // coloured strip and number of the group
                 using (var strip = new SolidBrush(GroupColours[number % GroupColours.Length])) g.FillRectangle(strip, area.Left + 1, area.Bottom - S(4), area.Width - 2, S(3));
-            if (first && area.Width > S(20))
-                foreach (float x in new[] { area.Left + S(4), area.Right - S(4) })
-                    using (var grip = new Pen(Color.White, 2)) g.DrawLine(grip, x, area.Top + area.Height * 0.3f, x, area.Bottom - area.Height * 0.3f);
+            var over = _hover.Pick == b.Pick ? _hover.Part : Drag.None;
+            if ((first || over != Drag.None) && area.Width > S(22))
+            {
+                float w = Math.Min(S(9), area.Width / 4);
+                PaintHandle(g, new RectangleF(area.Left, area.Top, w, area.Height), over is Drag.ClipLeft or Drag.ItemLeft || first && _drag is Drag.ClipLeft or Drag.ItemLeft);
+                PaintHandle(g, new RectangleF(area.Right - w, area.Top, w, area.Height), over is Drag.ClipRight or Drag.ItemRight || first && _drag is Drag.ClipRight or Drag.ItemRight);
+            }
             if (area.Width > S(24))
             {
                 // Behind the sign of a transition nothing could be read.
-                var free = RectangleF.Inflate(area, -S(9), -1);
-                float over = b.Pick.Kind == PickKind.Clip ? (float)(_shown.OverlapAt(b.Pick.Index) * _perSecond) : 0;
-                if (over > 0) free = RectangleF.FromLTRB(Math.Min(free.Right, free.Left + over), free.Top, free.Right, free.Bottom);
+                var free = RectangleF.Inflate(area, -S(11), -1);
+                float overlap = b.Pick.Kind == PickKind.Clip ? (float)(_shown.OverlapAt(b.Pick.Index) * _perSecond) : 0;
+                if (overlap > 0) free = RectangleF.FromLTRB(Math.Min(free.Right, free.Left + overlap), free.Top, free.Right, free.Bottom);
                 if (b.Pick.Kind == PickKind.Clip) // not below the buttons between the clips
                 {
                     int n = b.Pick.Index;
@@ -626,6 +767,13 @@ public sealed class TimelineView : Control
                 TextRenderer.DrawText(g, text, b.Pick.Kind == PickKind.Clip ? bold : small, Rectangle.Round(free), Color.White,
                     TextFormatFlags.EndEllipsis | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
             }
+        }
+        if (Range is { } marked) // also visible on the clips themselves
+        {
+            using var tint = new SolidBrush(Color.FromArgb(70, Yellow));
+            using var edge = new Pen(Yellow, S(2));
+            g.FillRectangle(tint, X(marked.From), _videoTop, X(marked.To) - X(marked.From), _videoHeight);
+            foreach (double end in new[] { marked.From, marked.To }) g.DrawLine(edge, X(end), StripHeight, X(end), Height);
         }
         // Transitions: where two clips overlap.
         for (int i = 1; i < _shown.Clips.Count; i++)
@@ -708,12 +856,6 @@ public sealed class TimelineView : Control
             g.FillRectangle(fill, frame);
             g.DrawRectangle(pen, frame.X, frame.Y, frame.Width, frame.Height);
         }
-
-        float p = X(_position);
-        using var needle = new Pen(Color.FromArgb(255, 70, 70), 2);
-        g.DrawLine(needle, p, S(12), p, Height);
-        using var red = new SolidBrush(Color.FromArgb(255, 70, 70));
-        g.FillPolygon(red, new[] { new PointF(p - S(6), S(8)), new PointF(p + S(6), S(8)), new PointF(p, S(18)) });
     }
 
     private (string Text, Color Colour) Describe(Pick pick)
