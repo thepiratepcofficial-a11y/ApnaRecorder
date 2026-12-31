@@ -6,6 +6,11 @@ on:
     tags: ["v*"]
   pull_request:
   workflow_dispatch:
+    inputs:
+      sign:
+        description: "Sign this build (works only after SignPath has accepted the project)"
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -44,7 +49,10 @@ jobs:
     runs-on: windows-latest
     env:
       # Set the repository variable SIGNPATH_ORGANIZATION_ID after SignPath has accepted the project.
-      SIGN: ${{ startsWith(github.ref, 'refs/tags/v') && vars.SIGNPATH_ORGANIZATION_ID != '' }}
+      # Releases are signed then, and builds started by hand with "Sign this build", so a signed build can be tested before the release.
+      SIGN: ${{ (startsWith(github.ref, 'refs/tags/v') || inputs.sign == true) && vars.SIGNPATH_ORGANIZATION_ID != '' }}
+      # Only if SignPath has agreed in writing that our own build of ffmpeg.exe may be signed too (docs/CODE-SIGNING.md).
+      SIGN_FFMPEG: ${{ vars.SIGNPATH_SIGN_FFMPEG }}
     steps:
       - uses: actions/checkout@v4
 
@@ -63,6 +71,8 @@ jobs:
             throw "The tag $env:GITHUB_REF does not match version $version in ApnaRecorder.csproj"
           }
           "version=$version" >> $env:GITHUB_OUTPUT
+          "VERSION=$version" >> $env:GITHUB_ENV
+          "SETUP=ApnaRecorder-Setup-v$version.exe" >> $env:GITHUB_ENV
 
       - name: Get the small FFmpeg
         uses: actions/download-artifact@v4
@@ -91,16 +101,43 @@ jobs:
           -p:DebugType=none -p:DebugSymbols=false
           -o ./publish
 
-      # ---- Signing, part 1: the program itself, before it goes into the installer.
-      - name: Upload the program for signing
+      - name: Add licence and readme to the package
+        shell: pwsh
+        run: |
+          Copy-Item LICENSE, THIRD-PARTY-NOTICES.md, README.md ./publish/
+
+      - name: Find the installer tool
+        shell: pwsh
+        run: |
+          $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress }
+          if (-not (Test-Path $iscc)) { throw "Inno Setup is missing" }
+          "ISCC=$iscc" >> $env:GITHUB_ENV
+
+      # ---- Signing, part 1: everything the installer puts on the PC, before it goes into the installer.
+      - name: Collect the programs for signing
+        if: env.SIGN == 'true'
+        shell: pwsh
+        run: |
+          # With /DSigning=1 the first run stops on purpose and leaves the uninstaller, so it can be signed too.
+          & $env:ISCC "/DAppVersion=$env:VERSION" "/DSigning=1" installer\ApnaRecorder.iss
+          $uninstaller = @(Get-ChildItem installer/uninstaller -Filter "uninst-*.e32")
+          if ($uninstaller.Count -ne 1) { throw "Inno Setup did not leave the uninstaller for signing" }
+          New-Item to-sign -ItemType Directory | Out-Null
+          Copy-Item publish/ApnaRecorder.exe to-sign/
+          Copy-Item $uninstaller[0].FullName to-sign/uninstaller.exe
+          if ($env:SIGN_FFMPEG -eq "true") { Copy-Item publish/ffmpeg/ffmpeg.exe to-sign/ }
+          exit 0
+
+      - name: Upload the programs for signing
         if: env.SIGN == 'true'
         id: unsigned-app
         uses: actions/upload-artifact@v4
         with:
           name: unsigned-app
-          path: publish/ApnaRecorder.exe
+          path: to-sign
 
-      - name: Sign ApnaRecorder.exe (a maintainer must approve it on app.signpath.io)
+      - name: Sign the programs (a maintainer must approve it on app.signpath.io)
         if: env.SIGN == 'true'
         uses: signpath/github-action-submit-signing-request@v3
         with:
@@ -108,7 +145,7 @@ jobs:
           organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
           project-slug: ApnaRecorder
           signing-policy-slug: release-signing
-          artifact-configuration-slug: app
+          artifact-configuration-slug: ${{ env.SIGN_FFMPEG == 'true' && 'app-and-ffmpeg' || 'app' }}
           github-artifact-id: ${{ steps.unsigned-app.outputs.artifact-id }}
           wait-for-completion: true
           wait-for-completion-timeout-in-seconds: 7200
@@ -116,25 +153,38 @@ jobs:
           parameters: |
             version: ${{ toJSON(steps.version.outputs.version) }}
 
-      - name: Use the signed program
+      - name: Use the signed programs
         if: env.SIGN == 'true'
         shell: pwsh
         run: |
           Copy-Item signed-app/ApnaRecorder.exe publish/ApnaRecorder.exe -Force
-          if ((Get-AuthenticodeSignature publish/ApnaRecorder.exe).Status -ne "Valid") { throw "ApnaRecorder.exe is not signed" }
+          Copy-Item signed-app/uninstaller.exe (Get-ChildItem installer/uninstaller -Filter "uninst-*.e32").FullName -Force
+          if ($env:SIGN_FFMPEG -eq "true") { Copy-Item signed-app/ffmpeg.exe publish/ffmpeg/ffmpeg.exe -Force }
 
-      - name: Add licence and readme to the package
+      # Smart App Control looks at every program and library, so one forgotten file is enough to be blocked.
+      - name: Check the signature of every program and library in the package
         shell: pwsh
         run: |
-          Copy-Item LICENSE, THIRD-PARTY-NOTICES.md, README.md ./publish/
+          $files = Get-ChildItem publish -Recurse -Include *.exe, *.dll
+          if ($env:SIGN -eq "true") { $files = @($files) + @(Get-ChildItem signed-app/uninstaller.exe) }
+          $list = $files | ForEach-Object { $s = Get-AuthenticodeSignature $_.FullName; [pscustomobject]@{ File = $_.Name; Signature = $s.Status; By = $s.SignerCertificate.Subject } }
+          $list | Format-Table -AutoSize | Out-String -Width 200
+          $open = @($list | Where-Object { $_.Signature -ne "Valid" }).File
+          if ($open) { Write-Host "::warning::Not signed: $($open -join ', '). Smart App Control can block these." }
+          if ($env:SIGN -eq "true") {
+            $allowed = if ($env:SIGN_FFMPEG -eq "true") { @() } else { @("ffmpeg.exe") }
+            $bad = @($open | Where-Object { $_ -notin $allowed })
+            if ($bad) { throw "These files must be signed: $($bad -join ', ')" }
+          }
 
-      - name: Build installer (ApnaRecorder-Setup.exe)
+      - name: Build installer
         shell: pwsh
         run: |
-          $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
-          if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress }
-          & $iscc "/DAppVersion=${{ steps.version.outputs.version }}" installer\ApnaRecorder.iss
+          $options = @("/DAppVersion=$env:VERSION")
+          if ($env:SIGN -eq "true") { $options += "/DSigning=1" }
+          & $env:ISCC @options installer\ApnaRecorder.iss
           if ($LASTEXITCODE -ne 0) { throw "Inno Setup failed" }
+          if (-not (Test-Path "installer/Output/$env:SETUP")) { throw "$env:SETUP was not built" }
 
       # ---- Signing, part 2: the installer.
       - name: Upload the installer for signing
@@ -143,9 +193,9 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: unsigned-setup
-          path: installer/Output/ApnaRecorder-Setup.exe
+          path: installer/Output/${{ env.SETUP }}
 
-      - name: Sign ApnaRecorder-Setup.exe (second approval)
+      - name: Sign the installer (second approval)
         if: env.SIGN == 'true'
         uses: signpath/github-action-submit-signing-request@v3
         with:
@@ -165,8 +215,8 @@ jobs:
         if: env.SIGN == 'true'
         shell: pwsh
         run: |
-          Copy-Item signed-setup/ApnaRecorder-Setup.exe installer/Output/ApnaRecorder-Setup.exe -Force
-          if ((Get-AuthenticodeSignature installer/Output/ApnaRecorder-Setup.exe).Status -ne "Valid") { throw "The installer is not signed" }
+          Copy-Item "signed-setup/$env:SETUP" "installer/Output/$env:SETUP" -Force
+          if ((Get-AuthenticodeSignature "installer/Output/$env:SETUP").Status -ne "Valid") { throw "The installer is not signed" }
 
       - name: Zip portable package
         shell: pwsh
@@ -175,15 +225,15 @@ jobs:
       - name: Report download sizes
         shell: pwsh
         run: |
-          Get-Item installer/Output/ApnaRecorder-Setup.exe, ApnaRecorder-windows-x64.zip |
+          Get-Item "installer/Output/$env:SETUP", ApnaRecorder-windows-x64.zip |
             ForEach-Object { "{0}: {1:N1} MB" -f $_.Name, ($_.Length / 1MB) }
-          Get-FileHash installer/Output/ApnaRecorder-Setup.exe -Algorithm SHA256 | Format-List
+          Get-FileHash "installer/Output/$env:SETUP" -Algorithm SHA256 | Format-List
 
       - name: Upload installer artifact (small download for users)
         uses: actions/upload-artifact@v4
         with:
           name: ApnaRecorder-Setup
-          path: installer/Output/ApnaRecorder-Setup.exe
+          path: installer/Output/${{ env.SETUP }}
 
       - name: Upload portable artifact
         uses: actions/upload-artifact@v4
@@ -197,7 +247,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: >
-          gh release upload ${{ github.ref_name }} installer/Output/ApnaRecorder-Setup.exe ApnaRecorder-windows-x64.zip --clobber ||
-          gh release create ${{ github.ref_name }} installer/Output/ApnaRecorder-Setup.exe ApnaRecorder-windows-x64.zip
+          gh release upload ${{ github.ref_name }} installer/Output/${{ env.SETUP }} ApnaRecorder-windows-x64.zip --clobber ||
+          gh release create ${{ github.ref_name }} installer/Output/${{ env.SETUP }} ApnaRecorder-windows-x64.zip
           --title "ApnaRecorder ${{ github.ref_name }}"
-          --notes "Free and open-source HD screen recorder for Windows. Download ApnaRecorder-Setup.exe and install. No licence key, no ads, no tracking."
+          --notes "Free and open-source HD screen recorder for Windows. Download ${{ env.SETUP }} and install. No licence key, no ads, no tracking."
