@@ -31,6 +31,7 @@ public static class SmoothnessTest
     {
         var s = settings.Clone();
         s.WebcamEnabled = false;
+        await Ffmpeg.CheckPointerAsync(ffmpeg, s); // the test runs the same command as a recording
         var results = new List<Result>();
         var area = Screen.AllScreens.FirstOrDefault(x => x.Bounds == s.MonitorBounds)?.WorkingArea ?? s.MonitorBounds;
         using var bar = new MovingBar { Location = new Point(area.X + 60, area.Y + 60) };
@@ -61,6 +62,7 @@ public static class SmoothnessTest
             {
                 StartInfo = Ffmpeg.StartInfo(ffmpeg, CaptureCommand.Build(s, method, file, Seconds))
             };
+            if (Directory.Exists(Pointers.Folder)) process.StartInfo.WorkingDirectory = Pointers.Folder;
             process.OutputDataReceived += (_, _) => { };
             process.ErrorDataReceived += (_, _) => { };
             process.Start();
