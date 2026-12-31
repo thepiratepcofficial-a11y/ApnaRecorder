@@ -209,15 +209,29 @@ public sealed class EditorGraph
         string small = Name("o"), result = Name("x");
         string opacity = o.Opacity < 0.995 ? string.Create(Inv, $",colorchannelmixer=aa={o.Opacity:0.###}") : "";
         // colorchannelmixer needs RGB; without it the picture can stay as it is.
-        Filter($"[{input}:v:0]setpts=PTS-STARTPTS,fps={fps},scale={w}:{h}:flags=bicubic:out_color_matrix={matrix}:out_range=tv,setsar=1,format={(opacity.Length > 0 ? "rgba" : "yuva420p")}{opacity},scale=out_color_matrix={matrix}:out_range=tv,format=yuva420p{Fades(o, from, to, 0)},setpts=PTS+{at:0.######}/TB[{small}]");
+        string picture = string.Create(Inv, $"[{input}:v:0]setpts=PTS-STARTPTS,fps={fps}{(EditorShape.IsEqualSided(o) ? ",crop=min(iw\\,ih):min(iw\\,ih)" : "")},scale={w}:{h}:flags=bicubic:out_color_matrix={matrix}:out_range=tv,setsar=1");
+        if (o.Mask is OverlayMask.Rounded or OverlayMask.Circle or OverlayMask.Oval)
+        {
+            string file = $"mask{_inputCount}.raw", whole = Name("o"), cut = Name("o");
+            File.WriteAllBytes(Path.Combine(_folder, file), EditorShape.Mask(o, w, h));
+            int mask = Input($"-f rawvideo -pixel_format gray -video_size {w}x{h} -framerate {fps} -i {Ffmpeg.Quote(Path.Combine(_folder, file))}");
+            _filters.Append($"{picture},format=yuva420p[{whole}];\n[{whole}][{mask}:v:0]alphamerge[{cut}];\n");
+            picture = $"[{cut}]null";
+        }
+        _filters.Append(picture);
+        Filter($",format={(opacity.Length > 0 ? "rgba" : "yuva420p")}{opacity},scale=out_color_matrix={matrix}:out_range=tv,format=yuva420p{Fades(o, from, to, 0)},setpts=PTS+{at:0.######}/TB[{small}]");
         Filter($"[{below}][{small}]overlay={o.X * canvas.Width - w / 2.0:0}:{o.Y * canvas.Height - h / 2.0:0}:format=yuv420:eof_action=repeat:enable='between(t,{at - 0.001:0.####},{to - begin - 0.5 / fps:0.####})'[{result}]");
-        return result;
+        // Border and shadow lie above the video and below the next one.
+        if (EditorShape.Frame(o, w, h, canvas) is not { } frame) return result;
+        string frameFile = $"frame{_inputCount}.raw";
+        File.WriteAllBytes(Path.Combine(_folder, frameFile), frame.Data);
+        return AddStill(result, o, frameFile, new Size(frame.W, frame.H), begin, end, canvas, fps, matrix);
     }
 
     public static (int W, int H) VideoSize(Overlay o, Size canvas)
     {
         int w = CaptureCommand.Even(Math.Max(16, (int)Math.Round(o.Width * canvas.Width)));
-        return (w, CaptureCommand.Even(Math.Max(16, (int)Math.Round(w * (double)o.Media!.Height / o.Media.Width))));
+        return (w, EditorShape.IsEqualSided(o) ? w : CaptureCommand.Even(Math.Max(16, (int)Math.Round(w * (double)o.Media!.Height / o.Media.Width))));
     }
 
     /// <param name="shift">Time in the filter at which <paramref name="from"/> happens.</param>
@@ -237,7 +251,12 @@ public sealed class EditorGraph
         if (picture == null) return below;
         string file = $"picture{_inputCount}.raw";
         EditorDraw.WriteRaw(picture, Path.Combine(_folder, file));
-        int input = Input($"-f rawvideo -pixel_format bgra -video_size {picture.Width}x{picture.Height} -framerate {fps} -i {Ffmpeg.Quote(Path.Combine(_folder, file))}");
+        return AddStill(below, o, file, picture.Size, begin, end, canvas, fps, matrix);
+    }
+
+    private string AddStill(string below, Overlay o, string file, Size size, double begin, double end, Size canvas, int fps, string matrix)
+    {
+        int input = Input($"-f rawvideo -pixel_format bgra -video_size {size.Width}x{size.Height} -framerate {fps} -i {Ffmpeg.Quote(Path.Combine(_folder, file))}");
         double from = Math.Max(begin, o.Start), to = Math.Min(end, o.End);
         // A fade that began in an earlier part of the export has to go on where it was: time starts at the item's own start.
         bool fades = o.FadeIn > 0 && from < o.Start + o.FadeIn || o.FadeOut > 0 && to > o.End - o.FadeOut;
@@ -250,7 +269,7 @@ public sealed class EditorGraph
         }
         string small = Name("o"), result = Name("x");
         Filter($"[{input}:v:0]{chain}[{small}]");
-        var place = EditorDraw.Place(o, picture.Size, canvas, o.Start + EditorDraw.SlideSeconds);
+        var place = EditorDraw.Place(o, size, canvas, o.Start + EditorDraw.SlideSeconds);
         string x = place.X.ToString("0", Inv), y = place.Y.ToString("0", Inv), t = string.Create(Inv, $"(t-{o.Start - begin:0.####})");
         if (o.Motion == TextMotion.Credits) y = string.Create(Inv, $"H-(H+h)*{t}/{Math.Max(0.1, o.Length):0.####}");
         else if (o.Motion == TextMotion.SlideIn)
