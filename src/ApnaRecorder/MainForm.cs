@@ -40,6 +40,10 @@ public sealed class MainForm : Form
     private readonly ComboBox _webcamDevice = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 300 };
     private readonly ComboBox _webcamSize = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 150 };
     private readonly ComboBox _webcamBackground = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 210 };
+    private readonly ComboBox _webcamShape = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 190 };
+    private readonly ComboBox _webcamBorder = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 150 };
+    private readonly Button _webcamBorderColour = new() { Text = "Border colour", Width = 130 };
+    private Color _borderColour = Color.White;
     private readonly Button _webcamColour = new() { Text = "Choose colour", Width = 130 };
     private readonly CheckBox _clearVoice = new() { Text = "✨ Clear voice (no noise)", Checked = true, AutoSize = true };
     private readonly Button _testMic = new() { Text = "🎙 Test mic", Width = 90 };
@@ -62,6 +66,8 @@ public sealed class MainForm : Form
     private readonly ListBox _history = new() { Width = 700, Height = 110 };
     private readonly Button _openFolder = new() { Text = "📂 Open recordings folder", Width = 190 };
     private readonly Button _report = new() { Text = "📄 Last recording report", Width = 190 };
+    private readonly Button _pointer = new() { Text = "🖱 Pointer look...", Width = 150 };
+    private PointerLook _pointerLook = PointerLook.Windows;
     private readonly Button _editVideo = new() { Text = "✂ Edit video", Width = 120 };
 
     // --------------------------------------------------------------- state
@@ -90,7 +96,7 @@ public sealed class MainForm : Form
     private NotePanel? _note;
     private bool _showCamera = true; // live webcam picture on the screen while recording
 
-    /// <summary>Version from ApnaRecorder.csproj, e.g. 0.7.1.</summary>
+    /// <summary>Version from ApnaRecorder.csproj, e.g. 0.7.2.</summary>
     public static readonly string Version = Application.ProductVersion.Split('+')[0];
     private DateTime _lastZoomRecenterUtc = DateTime.MinValue;
     private readonly System.Windows.Forms.Timer _deviceTimer = new() { Interval = 1200 }; // waits until Windows has finished connecting a device
@@ -102,7 +108,7 @@ public sealed class MainForm : Form
     public MainForm()
     {
         Text = $"ApnaRecorder {Version} - free HD screen recorder";
-        ClientSize = new Size(760, 1064);
+        ClientSize = new Size(760, 1106);
         MinimumSize = new Size(720, 560);
         AutoScroll = true;
         // Small laptop screens: use the height that is there and scroll the rest.
@@ -127,7 +133,7 @@ public sealed class MainForm : Form
             b.Font = new Font("Segoe UI", 10, FontStyle.Bold);
         }
         foreach (var b in new Button[] { _refreshWindows, _selectRegion, _browse, _testMic,
-                     _testSpeaker, _testWebcam, _webcamColour, _zoomPreview, _openFolder, _editVideo, _report, _detect, _checkPc })
+                     _testSpeaker, _testWebcam, _webcamColour, _webcamBorderColour, _zoomPreview, _pointer, _openFolder, _editVideo, _report, _detect, _checkPc })
         {
             b.FlatStyle = FlatStyle.Flat;
             b.BackColor = Color.White;
@@ -140,6 +146,7 @@ public sealed class MainForm : Form
         LoadChoices();
         LoadSettings();
         WebcamLookChanged();
+        WebcamOutlineChanged();
         RefreshHistory();
 
         _uiTimer.Tick += (_, _) => UpdateTimer();
@@ -170,11 +177,28 @@ public sealed class MainForm : Form
         _testWebcam.Click += (_, _) => TestWebcam();
         _webcamBackground.SelectedIndexChanged += (_, _) => WebcamLookChanged();
         _webcamColour.Click += (_, _) => ChooseWebcamColour();
+        _webcamShape.SelectedIndexChanged += (_, _) => WebcamOutlineChanged();
+        _webcamBorder.SelectedIndexChanged += (_, _) => WebcamOutlineChanged();
+        _webcamBorderColour.Click += (_, _) =>
+        {
+            using var dialog = new ColorDialog { Color = _borderColour, FullOpen = true };
+            if (dialog.ShowDialog(this) != DialogResult.OK) return;
+            _borderColour = dialog.Color;
+            WebcamOutlineChanged();
+        };
         _checkPc.Click += async (_, _) => await CheckMyPcAsync();
         _zoomPreview.Click += (_, _) =>
         {
             double factor = _zoomFactor.SelectedIndex switch { 0 => 1.5, 2 => 3.0, _ => 2.0 };
             new ZoomPreviewForm(factor).Show(this);
+        };
+        _pointer.Click += (_, _) =>
+        {
+            using var form = new PointerForm(_pointerLook);
+            if (form.ShowDialog(this) != DialogResult.OK) return;
+            _pointerLook = form.Look;
+            _cursor.Checked = true;
+            _status.Text = $"Mouse pointer in the next recordings: {_pointerLook.Shape}, {_pointerLook.Percent} %.";
         };
         FormClosing += OnFormClosing;
 
@@ -257,7 +281,7 @@ public sealed class MainForm : Form
         Row(_quality, _fps, _resolution);
         _zoomFactor.Items.AddRange(new object[] { "Zoom 1.5x", "Zoom 2x", "Zoom 3x" });
         _zoomFactor.SelectedIndex = 0; // gentle 1.5x default
-        Row(_cursor, _highlight);
+        Row(_cursor, _highlight, _pointer);
         Row(_zoomFactor, _zoomFollow, _zoomPreview);
 
         Heading("🎙  Audio");
@@ -273,7 +297,12 @@ public sealed class MainForm : Form
         _webcamBackground.Items.AddRange(new object[] { "Background: as it is", "Background: blur", "Background: one colour" });
         _webcamBackground.SelectedIndex = 0;
         Row(_webcamOn, _webcamDevice, _testWebcam);
+        _webcamShape.Items.AddRange(new object[] { "Shape: wide box", "Shape: rounded box", "Shape: circle", "Shape: oval", "Shape: square" }); // same order as OverlayMask
+        _webcamShape.SelectedIndex = 0;
+        _webcamBorder.Items.AddRange(new object[] { "No border", "Thin border", "Thick border" });
+        _webcamBorder.SelectedIndex = 0;
         Row(_webcamSize, _webcamBackground, _webcamColour);
+        Row(_webcamShape, _webcamBorder, _webcamBorderColour);
         Row(_minimizeOnStart);
 
         Heading("💾  Save to");
@@ -507,6 +536,7 @@ public sealed class MainForm : Form
             },
             MaxHeight = _resolution.SelectedIndex switch { 1 => 1080, 2 => 720, 3 => 480, _ => 0 },
             RecordCursor = _cursor.Checked,
+            Pointer = _pointerLook,
             HighlightClicks = _highlight.Checked,
             ZoomFactor = _zoomFactor.SelectedIndex switch { 0 => 1.5, 2 => 3.0, _ => 2.0 },
             ZoomFollowMouse = _zoomFollow.Checked,
@@ -554,6 +584,7 @@ public sealed class MainForm : Form
                     throw new InvalidOperationException("Please choose a window to record.");
                 settings.WindowHandle = _windows[_window.SelectedIndex].Handle;
                 settings.SourceSize = WindowEnumerator.WindowSize(settings.WindowHandle);
+                settings.MonitorHandle = SystemInterop.MonitorHandle(Screen.FromHandle(settings.WindowHandle).Bounds); // for the pointer size
                 break;
         }
         if (settings.Kind != CaptureKind.Window)
@@ -581,6 +612,8 @@ public sealed class MainForm : Form
             SaveSettings(settings);
             _start.Enabled = false;
             _cameraProblemShown = _effectProblemShown = false;
+            // An editor that plays or saves a video takes the graphics chip away from the recording.
+            foreach (var editor in Application.OpenForms.OfType<EditorForm>()) editor.StopPlaying();
             _cameraPreview?.Close(); // the camera can only be used once at a time
             _status.Text = settings.WebcamEnabled ? "Starting the webcam and the recording..."
                 : "Starting... (the first start checks the best capture method)";
@@ -671,7 +704,7 @@ public sealed class MainForm : Form
             });
             _busy = false; // late progress messages must not replace the result
             _timer.Text = "00:00:00";
-            _status.Text = $"Saved in {_engine.SavingTime.TotalSeconds:0.0} s: " + finalPath + (_engine.Warning == null ? "" : "\n" + _engine.Warning);
+            _status.Text = $"Saved in {_engine.SavingTime.TotalSeconds:0.0} s: {finalPath}\n{_engine.Smoothness}" + (_engine.Warning == null ? "" : "\n" + _engine.Warning);
             RefreshHistory();
         }
         catch (Exception ex)
@@ -880,12 +913,22 @@ public sealed class MainForm : Form
         public bool ClearVoice { get; set; } = true;
         public bool Webcam { get; set; }
         public int WebcamSizeIndex { get; set; }
+        public int WebcamShapeIndex { get; set; }
+        public int WebcamBorderIndex { get; set; }
+        public int WebcamBorderColour { get; set; } = Color.White.ToArgb();
         public int WebcamBackgroundIndex { get; set; }
         public int WebcamColour { get; set; } = CameraLook.Original.Colour.ToArgb();
         public bool ShowCamera { get; set; } = true;
         public bool MinimizeOnStart { get; set; } = true;
         public bool ZoomFollow { get; set; }
         public CaptureMethod PreferredMethod { get; set; } = CaptureMethod.Auto;
+        /// <summary>The PC check of another version says nothing about this one.</summary>
+        public string PreferredFor { get; set; } = "";
+        public PointerShape PointerShape { get; set; }
+        public int PointerColour { get; set; } = PointerLook.Windows.Colour.ToArgb();
+        public int PointerPercent { get; set; } = 100;
+        public string PointerFile { get; set; } = "";
+        public bool PointerMiddle { get; set; }
     }
 
     private void SaveSettings(RecordingSettings settings)
@@ -907,12 +950,21 @@ public sealed class MainForm : Form
                 SystemAudio = _systemOn.Checked || !_systemOn.Enabled,
                 Webcam = _webcamOn.Enabled ? _webcamOn.Checked : _wantWebcam,
                 WebcamSizeIndex = _webcamSize.SelectedIndex,
+                WebcamShapeIndex = _webcamShape.SelectedIndex,
+                WebcamBorderIndex = _webcamBorder.SelectedIndex,
+                WebcamBorderColour = _borderColour.ToArgb(),
                 WebcamBackgroundIndex = _webcamBackground.SelectedIndex,
                 WebcamColour = _colour.ToArgb(),
                 ShowCamera = _showCamera,
                 MinimizeOnStart = _minimizeOnStart.Checked,
                 ZoomFollow = _zoomFollow.Checked,
-                PreferredMethod = _preferredMethod
+                PreferredMethod = _preferredMethod,
+                PreferredFor = Version,
+                PointerShape = _pointerLook.Shape,
+                PointerColour = _pointerLook.Colour.ToArgb(),
+                PointerPercent = _pointerLook.Percent,
+                PointerFile = _pointerLook.File,
+                PointerMiddle = _pointerLook.PointInMiddle
             };
             File.WriteAllText(SettingsPath, JsonSerializer.Serialize(saved));
         }
@@ -938,12 +990,17 @@ public sealed class MainForm : Form
             _clearVoice.Checked = saved.ClearVoice;
             _webcamOn.Checked = _wantWebcam = saved.Webcam;
             _webcamSize.SelectedIndex = Math.Clamp(saved.WebcamSizeIndex, 0, _webcamSize.Items.Count - 1);
+            _webcamShape.SelectedIndex = Math.Clamp(saved.WebcamShapeIndex, 0, _webcamShape.Items.Count - 1);
+            _webcamBorder.SelectedIndex = Math.Clamp(saved.WebcamBorderIndex, 0, _webcamBorder.Items.Count - 1);
+            _borderColour = Color.FromArgb(255, Color.FromArgb(saved.WebcamBorderColour));
             _webcamBackground.SelectedIndex = Math.Clamp(saved.WebcamBackgroundIndex, 0, _webcamBackground.Items.Count - 1);
             _colour = Color.FromArgb(255, Color.FromArgb(saved.WebcamColour));
             _showCamera = saved.ShowCamera;
             _minimizeOnStart.Checked = saved.MinimizeOnStart;
             _zoomFollow.Checked = saved.ZoomFollow;
-            _preferredMethod = saved.PreferredMethod;
+            if (saved.PreferredFor == Version) _preferredMethod = saved.PreferredMethod;
+            if (Enum.IsDefined(saved.PointerShape))
+                _pointerLook = new PointerLook(saved.PointerShape, Color.FromArgb(255, Color.FromArgb(saved.PointerColour)), Math.Clamp(saved.PointerPercent, 50, 400), saved.PointerFile ?? "", saved.PointerMiddle);
         }
         catch { /* corrupted settings file: keep defaults */ }
     }
@@ -1018,7 +1075,7 @@ public sealed class MainForm : Form
         var area = settings.Kind == CaptureKind.Window ? Screen.PrimaryScreen!.Bounds
             : settings.Kind == CaptureKind.AllMonitors ? Screen.PrimaryScreen!.Bounds : settings.Area;
         double zoom = settings.Kind == CaptureKind.Window ? 1 : settings.Area.Width / (double)CaptureCommand.TargetSize(settings).W;
-        var window = _cameraWindow = new CameraWindow(box, area, zoom);
+        var window = _cameraWindow = new CameraWindow(box, area, zoom, settings.WebcamLook.Shape);
         window.HideClicked += () => ShowCameraWindow(false);
         if (_cameraPlace is { } place) window.MoveTo(place);
         window.MovedByUser += p => _cameraPlace = p;
@@ -1055,7 +1112,17 @@ public sealed class MainForm : Form
 
     private Color _colour = CameraLook.Original.Colour;
 
-    private CameraLook WebcamLook => new((CameraBackground)Math.Max(0, _webcamBackground.SelectedIndex), _colour);
+    private CameraLook WebcamLook => new((CameraBackground)Math.Max(0, _webcamBackground.SelectedIndex), _colour)
+    { Shape = (OverlayMask)Math.Max(0, _webcamShape.SelectedIndex), Border = Math.Max(0, _webcamBorder.SelectedIndex), BorderColour = _borderColour };
+
+    private void WebcamOutlineChanged()
+    {
+        _webcamBorderColour.Enabled = _webcamBorder.SelectedIndex > 0;
+        _webcamBorderColour.BackColor = _webcamBorderColour.Enabled ? _borderColour : Color.White;
+        _webcamBorderColour.ForeColor = _webcamBorderColour.Enabled && _borderColour.GetBrightness() < 0.6f ? Color.White : Color.Black;
+        if (_engine is { IsRecording: true }) _status.Text = "The webcam shape changes with the next recording.";
+        else if (_cameraPreview != null) TestWebcam(); // opens again in the new shape
+    }
 
     /// <summary>Also works while the camera is running, in the test window and in the recording.</summary>
     private void WebcamLookChanged()
