@@ -1,6 +1,6 @@
 # ApnaRecorder — free HD screen recorder for Windows
 
-Current version: **0.7.2**
+Current version: **0.7.3**
 
 A professional, lightweight screen recorder for Windows 10/11 that is
 **completely free and open source**: no licence key, no subscription, no
@@ -67,22 +67,26 @@ not built yet.
 | Webcam as wide box, rounded box, circle, oval or square, with border | v0.7.2 |
 | Editor: extract, remove or replace the audio of a clip; audio files at any place | v0.7.2 |
 | Editor: video and picture on top as circle, oval, square or rounded, with border and shadow; large transition buttons on the time line | v0.7.2 |
+| Countdown 3 / 5 / 10 seconds before the recording (or none), the window minimizes by itself, Esc cancels | v0.7.3 |
+| Only the chosen mouse pointer in the video, never a second one from Windows | v0.7.3 |
+| Editor: every transition can also be seen where one recording was only cut; name and duration on the time line | v0.7.3 |
 | Editor: more video lanes, blur that follows a moving thing, keyframes, green screen, automatic captions, silence removal, speed ramps | Roadmap |
 | Keyboard keystroke display | Considered only as an opt-in tutorial aid; passwords/sensitive input are never recorded |
 
 ## Download and use
 
-1. Download **`ApnaRecorder-Setup.exe`** from the GitHub **Releases** page and
+1. Download **`ApnaRecorder-Setup-v….exe`** from the GitHub **Releases** page and
    install it (Start menu + desktop shortcut + uninstaller included).
    A portable `ApnaRecorder-windows-x64.zip` is also available: extract it
-   anywhere and run `ApnaRecorder.exe` - but if Windows Smart App Control
-   blocks `ffmpeg.exe` from the zip, right-click the zip > Properties >
-   tick **Unblock** > OK, then extract again. The installer avoids this.
-4. Pick monitor/area/window, check mic + system audio, press **Start**
-   (or Ctrl+Shift+R). Videos save to `Videos\ApnaRecorder` by default.
+   anywhere and run `ApnaRecorder.exe`.
+2. Pick monitor/area/window, check mic + system audio, press **Start**
+   (or Ctrl+Shift+R). After the countdown the recording begins; Esc cancels.
+   Videos save to `Videos\ApnaRecorder` by default.
 
-Until free code signing is set up, Windows SmartScreen may warn on first run:
-click **More info → Run anyway**. This is normal for new open-source apps.
+ApnaRecorder is not signed yet, so Windows SmartScreen can show a warning for a new version.
+On Windows 11 PCs with **Smart App Control** switched on, unsigned programs do not run at all.
+The installer checks this first and says so before it installs anything. Please leave the
+protection as it is; signed versions are being prepared (see "Code signing policy").
 
 ## Build it yourself (free)
 
