@@ -38,7 +38,19 @@ no pixel work on the CPU.
 - FFmpeg opts out of Windows 11 power throttling; `av_usleep` uses the high-resolution timer
   (patch 0001). Normal sleeps are rounded to about 15.6 ms, almost one whole frame at 60 fps.
 
+### Mouse pointer (`Pointers.cs`, FFmpeg patch 0004)
+
+- The capture leaves the pointer out. Our filter `apnapointer` reads its place 250 times a second in an own thread, makes the frame
+  rate constant, and paints the pointer where it was at the exact time of each picture. Pictures that the capture repeats
+  get a new pointer place too. Before, the pointer was as uneven as the capture (up to half a picture).
+- It works in normal memory (NV12, YUV420P), so `GpuDirect` is only used when no pointer is recorded.
+- An own look is a raw BGRA file in `%AppData%\ApnaRecorder`; FFmpeg is started in that folder because paths in filters are hard to quote.
+- `Ffmpeg.CheckPointerAsync` tests the filter first. If it does not run, the capture paints the pointer as before.
+- `FindCaptureMethodAsync` tries every method twice and never remembers a slow one, so one failed test cannot slow down a whole day.
+
 ### Webcam
+
+- The outline (`CameraLook.Shape`) is the alpha channel of the pictures in the pipe. It decides the picture size, so it is fixed while recording.
 
 `CameraFeed` runs the camera apart from the screen recording and always holds the newest picture.
 It reads the camera's real modes, tries the best ones through DirectShow (a small second FFmpeg), then the
@@ -83,6 +95,7 @@ H.264 header (`Mp4File.AvcConfig`); if they do not, the whole segment is rendere
   `EditorForm.DragItem` decides what happens over the picture (`SetGhost`) and over the time line (`Hint...`).
 - Blurred areas are calculated by FFmpeg (`EditorGraph.AddBlur`), in preview and export, above videos and below text. The area is
   made very small first, so the hidden content is really gone and cannot be sharpened back.
+- `EditorShape`: outline, border and shadow of videos and pictures on top, calculated from the distance to the edge. Also used for the webcam.
 - `EditorGraph`: turns any part of the time line into FFmpeg inputs and filters. Preview and export both use it, only the size
   differs, so they look the same. Every lengthening filter (`apad`, `tpad`, `loop`) has a limit: endless ones sometimes never finished.
 - `EditorDraw`: text, stickers and images are painted by Windows (all languages, right-to-left too) and laid over the video.
