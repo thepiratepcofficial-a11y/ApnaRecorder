@@ -125,7 +125,7 @@ public static class Cameras
     public static string ProblemText(string error)
     {
         if (DeviceHelp.IsBlocked("webcam"))
-            return "Windows is blocking the camera. Turn on Settings > Privacy & security > Camera > \"Let desktop apps access your camera\".";
+            return "Windows is blocking the camera. Turn on Settings > Privacy & security > Camera > " + DeviceHelp.Switch("camera") + ".";
         if (error.Contains("already in use", StringComparison.OrdinalIgnoreCase) || error.Contains("0xC00D3704", StringComparison.OrdinalIgnoreCase))
             return "The camera is used by another app. Close Zoom, Teams, WhatsApp, Camera or the browser tab that uses it.";
         return "The camera gives no picture. Open its cover, close other apps that use it, or plug it in again.";
