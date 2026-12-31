@@ -19,9 +19,9 @@ public sealed class OverlayBar : FloatingPanel
     private Cam _cam = Cam.Off;
     private float _mic, _speaker;
 
-    public event Action? PauseClicked, ZoomClicked, CamClicked, ViewClicked, DrawClicked, StopClicked;
+    public event Action? PauseClicked, ZoomClicked, CamClicked, ViewClicked, DrawClicked, ShotClicked, StopClicked;
 
-    protected override SizeF DesignSize => new(ButtonWidth + 2 * Edge, FirstButton + 5 * (ButtonHeight + 4) + SlimHeight + 4 + 1);
+    protected override SizeF DesignSize => new(ButtonWidth + 2 * Edge, FirstButton + 6 * (ButtonHeight + 4) + SlimHeight + 4 + 1);
 
     protected override Point Home(Rectangle area, Size size, int margin) =>
         new(area.Right - size.Width - margin, area.Top + Math.Max(margin, (area.Height - size.Height) / 3));
@@ -55,6 +55,7 @@ public sealed class OverlayBar : FloatingPanel
         });
         y += SlimHeight + 4;
         Add(() => _drawing ? "Draw ON" : "Draw", PencilIcon, () => _drawing ? Green : Normal, () => DrawClicked?.Invoke());
+        Add(() => "Shot", CameraIcon, () => Normal, () => ShotClicked?.Invoke());
         Add(() => "Stop", StopIcon, () => Danger, () => StopClicked?.Invoke());
     }
 
@@ -106,6 +107,16 @@ public sealed class OverlayBar : FloatingPanel
         if (_cam is not (Cam.Off or Cam.Failed)) return;
         using var line = new Pen(Color.FromArgb(255, 90, 90), 2.4f);
         g.DrawLine(line, c.X - 10, c.Y + 9, c.X + 10, c.Y - 9);
+    }
+
+    /// <summary>Photo camera = screenshot.</summary>
+    private static void CameraIcon(Graphics g, PointF c)
+    {
+        using var body = Rounded(new RectangleF(c.X - 11, c.Y - 6, 22, 14), 3);
+        g.FillPath(Brushes.White, body);
+        g.FillRectangle(Brushes.White, c.X - 4, c.Y - 9, 8, 4);
+        using var lens = new Pen(Color.FromArgb(50, 50, 58), 2.2f);
+        g.DrawEllipse(lens, c.X - 4, c.Y - 3, 8, 8);
     }
 
     private static void PencilIcon(Graphics g, PointF c)
