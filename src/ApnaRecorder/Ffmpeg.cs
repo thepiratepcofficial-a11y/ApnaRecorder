@@ -62,15 +62,34 @@ public static class Ffmpeg
         _ => encoder
     };
 
-    /// <summary>Test-encodes half a second of black video with each candidate. Returns the first that works.</summary>
+    private static readonly StringBuilder Tests = new();
+    private static void Note(string line) { lock (Tests) { if (Tests.Length > 4000) Tests.Clear(); Tests.AppendLine("  " + line); } }
+
+    /// <summary>What was tried since the last report, and how it went.</summary>
+    public static string TakeTestNotes() { lock (Tests) { var text = Tests.ToString(); Tests.Clear(); return text; } }
+
+    /// <summary>
+    /// Test-encodes half a second of black video with each candidate. Returns the first that works. A busy graphics chip can
+    /// refuse once (right after Windows started, or while another program encodes), and that must not mean the slow software
+    /// encoder for the whole day. So hardware gets a second chance.
+    /// </summary>
     public static async Task<string?> ProbeEncoderAsync(string ffmpegPath, CancellationToken ct = default)
     {
-        foreach (var encoder in EncoderCandidates)
+        var first = await ProbeEncodersAsync(ffmpegPath, EncoderCandidates, ct);
+        if (first == null || IsHardwareEncoder(first)) return first;
+        await Task.Delay(1000, ct);
+        return await ProbeEncodersAsync(ffmpegPath, EncoderCandidates.Where(IsHardwareEncoder), ct) ?? first;
+    }
+
+    private static async Task<string?> ProbeEncodersAsync(string ffmpegPath, IEnumerable<string> candidates, CancellationToken ct)
+    {
+        foreach (var encoder in candidates)
         {
             ct.ThrowIfCancellationRequested();
             var args = $"-hide_banner -loglevel error -f lavfi -i color=c=black:s=320x240:r=30 " +
                        $"-t 0.5 -vf format={InputPixelFormat(encoder)} {CodecArgs(encoder)} -f null -";
             var (exitCode, _) = await RunAsync(ffmpegPath, args, TimeSpan.FromSeconds(15), ct);
+            Note($"encoder {encoder}: {(exitCode == 0 ? "works" : "not here")}");
             if (exitCode == 0) return encoder;
         }
         return null;
@@ -140,7 +159,7 @@ public static class Ffmpeg
         string ffmpegPath, string arguments, TimeSpan timeout, CancellationToken ct = default, Action<double>? progress = null, string? folder = null)
     {
         using var process = new Process { StartInfo = StartInfo(ffmpegPath, arguments) };
-        if (folder != null) process.StartInfo.WorkingDirectory = folder;
+        if (folder != null && Directory.Exists(folder)) process.StartInfo.WorkingDirectory = folder;
         var output = new StringBuilder();
         process.OutputDataReceived += (_, e) =>
         {
@@ -184,7 +203,7 @@ public static class Ffmpeg
             var s = settings.Clone();
             s.WebcamPipeName = null; // same screen command as with a webcam, only without its picture
             var (exit, log) = await RunAsync(ffmpegPath, CaptureCommand.Build(s, method, file, seconds: 0.4),
-                TimeSpan.FromSeconds(12), default, _ => { });
+                TimeSpan.FromSeconds(12), default, _ => { }, folder: Pointers.Folder);
             bool ok = exit == 0 && File.Exists(file) && new FileInfo(file).Length > 1000;
             return (ok, log);
         }
@@ -194,27 +213,63 @@ public static class Ffmpeg
 
     private static readonly Dictionary<string, CaptureMethod> WorkingMethods = new();
 
-    /// <summary>First capture method that works for these settings. Remembered, so only the first start waits for it.</summary>
+    private static readonly Dictionary<string, bool> PointerFilters = new();
+
+    /// <summary>Does our pointer filter run with exactly these options? (It is missing in other FFmpeg builds.)</summary>
+    private static async Task<bool> PointerWorksAsync(string ffmpegPath, RecordingSettings s)
+    {
+        string filter = Pointers.Filter(s, CaptureMethod.GpuCopy);
+        if (PointerFilters.TryGetValue(filter, out bool known)) return known;
+        try
+        {
+            var (exit, _) = await RunAsync(ffmpegPath, $"-hide_banner -loglevel error -f lavfi -i color=c=black:s=320x240:r={s.Fps} -t 0.2 -vf \"format=nv12,{filter}\" -f null -",
+                TimeSpan.FromSeconds(10), folder: Pointers.Folder);
+            Note($"even pointer: {(exit == 0 ? "works" : "FAILED")}");
+            return PointerFilters[filter] = exit == 0;
+        }
+        catch (Exception ex) { Note("even pointer: " + ex.Message); return false; }
+    }
+
+    /// <summary>Switches back to the pointer of the capture when our filter does not work.</summary>
+    public static async Task CheckPointerAsync(string ffmpegPath, RecordingSettings s)
+    {
+        if (s.RecordCursor && s.EvenPointer) s.EvenPointer = await PointerWorksAsync(ffmpegPath, s);
+    }
+
+    /// <summary>
+    /// First capture method that works for these settings. The best one is remembered, so only the first start waits for it.
+    /// A slower one is never remembered: a fast method can fail once (another program is just using it, or Windows shows an
+    /// administrator prompt), and then the next recording should be fast again.
+    /// </summary>
     public static async Task<CaptureMethod> FindCaptureMethodAsync(string ffmpegPath, RecordingSettings s)
     {
+        await CheckPointerAsync(ffmpegPath, s);
         var candidates = CaptureCommand.Candidates(s);
-        if (candidates.Contains(s.PreferredMethod)) // winner of the smoothness test goes first
-        {
-            candidates.Remove(s.PreferredMethod);
+        // Winner of the smoothness test goes first, but only among the light methods.
+        if (s.PreferredMethod is CaptureMethod.GpuDirect or CaptureMethod.GpuCopy or CaptureMethod.WgcCopy && candidates.Remove(s.PreferredMethod))
             candidates.Insert(0, s.PreferredMethod);
-        }
         var (w, h) = CaptureCommand.TargetSize(s);
-        var key = $"{s.Encoder}|{s.Kind}|{s.MonitorIndex}|{s.Area}|{w}x{h}|{s.WebcamEnabled}|{s.PreferredMethod}";
+        var key = $"{s.Encoder}|{s.Kind}|{s.MonitorAdapter}|{s.MonitorIndex}|{s.Area}|{w}x{h}|{s.WebcamEnabled}|{s.PreferredMethod}|{s.RecordCursor && s.EvenPointer}";
         if (s.Kind != CaptureKind.Window && WorkingMethods.TryGetValue(key, out var known)) return known;
         foreach (var method in candidates)
         {
-            if (method == CaptureMethod.Gdi || (await ProbeCaptureAsync(ffmpegPath, s, method)).Works)
-                return WorkingMethods[key] = method;
+            if (method == CaptureMethod.Gdi) break;
+            for (int attempt = 1; attempt <= 2; attempt++)
+            {
+                var (works, log) = await ProbeCaptureAsync(ffmpegPath, s, method);
+                Note($"{CaptureCommand.FriendlyName(method)}: {(works ? "works" : "failed, " + (log.Trim().Split('\n').LastOrDefault() ?? "").Trim())}");
+                if (works)
+                {
+                    if (method == candidates[0]) WorkingMethods[key] = method;
+                    return method;
+                }
+                if (attempt == 1) await Task.Delay(400);
+            }
         }
         return CaptureMethod.Gdi;
     }
 
-    public static void ForgetCaptureMethods() => WorkingMethods.Clear();
+    public static void ForgetCaptureMethods() { WorkingMethods.Clear(); PointerFilters.Clear(); }
 
     public static string Quote(string path) => "\"" + path.Replace("\"", "\\\"") + "\"";
 }
