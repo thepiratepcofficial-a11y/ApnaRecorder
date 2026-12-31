@@ -73,7 +73,11 @@ public sealed class RecorderEngine : IDisposable
     /// <summary>Changes the webcam background, also while recording.</summary>
     public void SetCameraLook(CameraLook look)
     {
-        if (_settings != null) _settings.WebcamLook = look;
+        if (_settings == null) return;
+        // The outline decides the size of the picture, and that is fixed for the whole recording.
+        var now = _settings.WebcamLook;
+        look = look with { Shape = now.Shape, Border = now.Border, BorderColour = now.BorderColour };
+        _settings.WebcamLook = look;
         if (_camera is { } camera) camera.Look = look;
     }
 
@@ -107,6 +111,35 @@ public sealed class RecorderEngine : IDisposable
     public static string ReportPath => Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "ApnaRecorder", "last-recording.txt");
 
+    /// <summary>How good the last recording was, in one sentence. Empty when nothing is known.</summary>
+    public string Smoothness
+    {
+        get
+        {
+            if (_pictures == 0) return "";
+            double missing = (_repeated + _dropped) * 100.0 / _pictures;
+            return $"Screen pictures on time: {Math.Max(0, 100 - missing):0.0} %." + (missing > 10 ? " This PC was too busy: close other programs, or press \"Check my PC\"." : "");
+        }
+    }
+    private int _pictures;
+    private static readonly Regex PointerLine = new(@"pointer-report frames=(\d+) repeated=(\d+) dropped=(\d+) uneven=([\d.]+) latest=(-?\d+)", RegexOptions.Compiled);
+
+    /// <summary>The pointer filter counts for itself when a part of the recording ends.</summary>
+    private bool ReadPointerReport(string line)
+    {
+        var m = PointerLine.Match(line);
+        if (!m.Success) return false;
+        lock (_report)
+        {
+            int frames = int.Parse(m.Groups[1].Value), repeated = int.Parse(m.Groups[2].Value), dropped = int.Parse(m.Groups[3].Value);
+            _pictures += frames;
+            _repeated += repeated;
+            _dropped += dropped;
+        }
+        Report($"  part: {m.Groups[1].Value} pictures, {m.Groups[2].Value} repeated, {m.Groups[3].Value} left out; capture uneven by {m.Groups[4].Value} ms, longest wait {m.Groups[5].Value} ms (the pointer does not depend on this)");
+        return true;
+    }
+
     private void Report(string line) { lock (_report) _report.AppendLine(line); }
 
     private async Task<T> TimedAsync<T>(string step, Func<Task<T>> work)
@@ -121,13 +154,27 @@ public sealed class RecorderEngine : IDisposable
     {
         var (w, h) = CaptureCommand.TargetSize(s);
         lock (_report) _report.Clear();
-        _dropped = _repeated = 0;
+        _dropped = _repeated = _pictures = 0;
         Report($"ApnaRecorder recording report, {DateTime.Now:yyyy-MM-dd HH:mm}");
         Report($"Windows build {Environment.OSVersion.Version.Build}, {Environment.ProcessorCount} processor threads");
         Report("Graphics cards: " + string.Join(", ", SystemInterop.GraphicsCards()) + $" (screen is on card {Math.Max(0, s.MonitorAdapter) + 1})");
         Report("Power: " + (SystemInformation.PowerStatus.PowerLineStatus == PowerLineStatus.Offline ? "BATTERY (Windows slows the PC down)" : "charger"));
         Report($"Capture: {CaptureMethodName}, encoder {Ffmpeg.FriendlyEncoderName(s.Encoder!)}");
-        Report($"Video: {w}x{h}, {s.Fps} fps, {s.Quality}; webcam {(s.WebcamEnabled ? s.WebcamLook.Background.ToString() : "off")}");
+        var tests = Ffmpeg.TakeTestNotes().TrimEnd();
+        Report(tests.Length > 0 ? "Tests before the start:\n" + tests : "Tests before the start: none, everything known from the recording before");
+        Report("Pointer: " + (!s.RecordCursor ? "off" : $"{s.Pointer.Shape} {s.Pointer.Percent} %, {(s.EvenPointer ? "painted evenly by ApnaRecorder" : "PAINTED BY THE CAPTURE (uneven), the pointer filter did not work")}"));
+        Report($"ApnaRecorder {MainForm.Version}");
+        Report($"Video: {w}x{h}, {s.Fps} fps, {s.Quality}; webcam {(s.WebcamEnabled ? $"{s.WebcamLook.Shape}, background {s.WebcamLook.Background}" : "off")}");
+    }
+
+    private void SaveReport()
+    {
+        try
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(ReportPath)!);
+            lock (_report) File.WriteAllText(ReportPath, _report.ToString());
+        }
+        catch { /* only information */ }
     }
 
     public RecorderEngine(string ffmpegPath) => _ffmpegPath = ffmpegPath;
@@ -190,6 +237,7 @@ public sealed class RecorderEngine : IDisposable
         IsRecording = true;
         IsPaused = false;
         WriteReportHead(settings);
+        SaveReport(); // something is there even when the recording is never finished
     }
 
     /// <summary>Waits until a picture really arrives, so the timer never runs over an empty recording.</summary>
@@ -345,7 +393,7 @@ public sealed class RecorderEngine : IDisposable
         while (_switching) await Task.Delay(50);
         var saving = Stopwatch.StartNew();
         if (!IsPaused) await CloseSegmentAsync();
-        Report($"Length {_segments.Sum(x => x.Duration.TotalSeconds):0.0} s, {_segments.Count} part(s), left out {_dropped}, repeated {_repeated} pictures (last part)");
+        Report($"Length {_segments.Sum(x => x.Duration.TotalSeconds):0.0} s, {_segments.Count} part(s), {_pictures} pictures, left out {_dropped}, repeated {_repeated}. {Smoothness}");
         Report($"Saving:\n  finish the capture: {saving.Elapsed.TotalSeconds:0.0} s");
         IsRecording = false;
         IsPaused = false;
@@ -401,12 +449,7 @@ public sealed class RecorderEngine : IDisposable
         try { Directory.Delete(_sessionFolder!, recursive: true); } catch { /* leave temp behind */ }
         SavingTime = saving.Elapsed;
         Report($"  everything: {SavingTime.TotalSeconds:0.0} s, {new FileInfo(finalPath).Length / 1048576.0:0.0} MB");
-        try
-        {
-            Directory.CreateDirectory(Path.GetDirectoryName(ReportPath)!);
-            lock (_report) File.WriteAllText(ReportPath, _report.ToString());
-        }
-        catch { /* only information */ }
+        SaveReport();
         return finalPath;
     }
 
@@ -469,9 +512,11 @@ public sealed class RecorderEngine : IDisposable
 
         var args = CaptureCommand.Build(s, _method, segment.VideoPath);
         var process = new Process { StartInfo = Ffmpeg.StartInfo(_ffmpegPath, args, redirectInput: true) };
+        if (Directory.Exists(Pointers.Folder)) process.StartInfo.WorkingDirectory = Pointers.Folder; // the pointer picture is there
         process.ErrorDataReceived += (_, e) =>
         {
             if (e.Data == null) return;
+            if (ReadPointerReport(e.Data)) return;
             var clock = FirstFrameLine.Match(e.Data);
             if (clock.Success)
             {
@@ -529,15 +574,17 @@ public sealed class RecorderEngine : IDisposable
     private void WatchSpeed(string? line)
     {
         if (line == null) return;
-        if (line.StartsWith("drop_frames=", StringComparison.Ordinal)) int.TryParse(line.AsSpan(12), out _dropped);
-        if (line.StartsWith("dup_frames=", StringComparison.Ordinal)) int.TryParse(line.AsSpan(11), out _repeated);
+        if (_settings is { RecordCursor: true, EvenPointer: true }) { /* counted by the pointer filter */ }
+        else if (line.StartsWith("frame=", StringComparison.Ordinal)) int.TryParse(line.AsSpan(6), out _pictures);
+        else if (line.StartsWith("drop_frames=", StringComparison.Ordinal)) int.TryParse(line.AsSpan(12), out _dropped);
+        else if (line.StartsWith("dup_frames=", StringComparison.Ordinal)) int.TryParse(line.AsSpan(11), out _repeated);
         if (Ffmpeg.ProgressSeconds(line) is not { } seconds) return;
         _videoSeconds = seconds;
         double real = (DateTime.UtcNow - _lastProgressUtc).TotalSeconds;
         if (real < 3) return;
         bool slow = seconds - _lastVideoSeconds < real * 0.85;
         _slowReports = slow ? _slowReports + 1 : 0;
-        if (slow) Report($"  at {Elapsed:mm\\:ss}: only {(seconds - _lastVideoSeconds) / real * 100:0}% of real time, PC too slow");
+        if (slow && (DateTime.UtcNow - (_current?.VideoStartUtc ?? DateTime.UtcNow)).TotalSeconds > 6) Report($"  at {Elapsed:mm\\:ss}: only {(seconds - _lastVideoSeconds) / real * 100:0}% of real time, PC too slow");
         IsFallingBehind = _slowReports >= 3;
         _lastVideoSeconds = seconds;
         _lastProgressUtc = DateTime.UtcNow;
