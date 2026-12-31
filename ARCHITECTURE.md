@@ -77,6 +77,12 @@ H.264 header (`Mp4File.AvcConfig`); if they do not, the whole segment is rendere
 ### Editor
 
 - `EditorCore`: the edit is one immutable `EditState` (clips, overlays, sounds). Every action makes a new one; undo is the state before.
+- Clips and items have an `Id` and a `Group`. `TimelineView` keeps the selected ids; `Selected` is the one whose settings are shown.
+  Whoever makes two clips out of one gives the second a new `Id`.
+- `EditorLibrary` / `EditorTemplates`: tiles on the left. They are dragged with captured mouse, not with Windows drag and drop;
+  `EditorForm.DragItem` decides what happens over the picture (`SetGhost`) and over the time line (`Hint...`).
+- Blurred areas are calculated by FFmpeg (`EditorGraph.AddBlur`), in preview and export, above videos and below text. The area is
+  made very small first, so the hidden content is really gone and cannot be sharpened back.
 - `EditorGraph`: turns any part of the time line into FFmpeg inputs and filters. Preview and export both use it, only the size
   differs, so they look the same. Every lengthening filter (`apad`, `tpad`, `loop`) has a limit: endless ones sometimes never finished.
 - `EditorDraw`: text, stickers and images are painted by Windows (all languages, right-to-left too) and laid over the video.
