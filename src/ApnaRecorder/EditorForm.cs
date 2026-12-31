@@ -99,6 +99,8 @@ public sealed class EditorForm : Form
         _panel.DetachSound += index => { if (_project.DetachSound(index) is { } id) _timeline.Select(new Pick(PickKind.Sound, -1, id)); else _status.Text = "This clip has no sound."; };
 
         _panel.ShowTransition += PlayTransition;
+        _panel.ExtractSound += ExtractSound;
+        _panel.ReplaceSound += ReplaceSound;
         // These buttons are part of the page that is built again afterwards.
         _panel.GroupWanted += () => BeginInvoke(GroupSelected);
         _panel.UngroupWanted += () => BeginInvoke(UngroupSelected);
@@ -127,7 +129,8 @@ public sealed class EditorForm : Form
         _preview.Stopped += () => { _screen.Playing = false; _play.Text = "▶ Play"; FinishVoice(); };
         _timeline.Moved += t => { _preview.Stop(); ShowFrame(); };
         _timeline.RangeChanged += UpdateButtons;
-        _timeline.SelectionChanged += () => { ShowSelection(); UpdateButtons(); };
+        _timeline.SelectionChanged += () => { ShowSelection(); UpdateButtons(); if (_timeline.Selected.Kind == PickKind.Join) _library.Open(LibraryPanel.TransitionPage); };
+        _timeline.JoinClicked += i => { if (_project.Clips[i].Transition != Transition.None) PlayTransition(i); else _status.Text = "Choose a transition: on the left or on the right side."; };
         _timeline.Zoomed += () => _zoom.SetValue(_timeline.ZoomPart);
         _timeline.MenuWanted += TimelineMenu;
         _timeline.ClipTrimmed += (i, clip) => _project.SetClip(i, clip);
@@ -259,7 +262,7 @@ public sealed class EditorForm : Form
     {
         if (_exporting != null) return;
         _timeline.Focus(); // otherwise Delete would still go to a text field
-        if (_project.Clips.Count == 0 && item.Kind != LibraryKind.Video) { _status.Text = "Add a video first."; return; }
+        if (_project.Clips.Count == 0 && item.Kind != LibraryKind.Video) { Tell("Add a video first."); return; }
         switch (item.Kind)
         {
             case LibraryKind.Video when time is { } t:
@@ -271,36 +274,48 @@ public sealed class EditorForm : Form
                 if (Ask("Add a picture or logo", "Pictures|" + string.Join(";", PictureTypes.Select(t => "*" + t)), false).FirstOrDefault() is { } picture) AddPicture(picture, time, place);
                 break;
             case LibraryKind.Music:
-                if (Ask("Background music", "Sound|" + string.Join(";", SoundTypes.Select(t => "*" + t)) + ";*.mp4|All files|*.*", false).FirstOrDefault() is { } music) await AddMusicAsync(music, time);
+                if (Ask("Background music", SoundFilter, false).FirstOrDefault() is { } music) await AddMusicAsync(music, time);
                 break;
             case LibraryKind.Voice:
                 if (time is { } from) _timeline.SetPosition(from);
                 ToggleVoice();
                 break;
             case LibraryKind.Overlay: AddItem(item.Overlay!, time, place); break;
-            case LibraryKind.Transition: UseTransition(item.Transition, JoinForClick()); break;
+            case LibraryKind.Transition: UseTransition(item.Transition, time ?? (_timeline.Selected.Kind == PickKind.Join ? null : _timeline.Position)); break;
+            case LibraryKind.Sound:
+                if (AskSound("Audio file") is { } sound) await AddSoundAsync(sound, time ?? _timeline.Position);
+                break;
             case LibraryKind.Template: await UseTemplateAsync(item.Template!, time, place); break;
         }
     }
 
-    /// <summary>The selected place between two clips, or the only one, or the one in front of the selected clip.</summary>
-    private int JoinForClick()
+    /// <summary>Text that cannot be overlooked: at the bottom, and for a moment above the time line.</summary>
+    private void Tell(string text)
     {
-        var pick = _timeline.Selected;
-        if (pick.Kind is PickKind.Join or PickKind.Clip && pick.Index > 0) return pick.Index;
-        return _project.Clips.Count == 2 ? 1 : 0;
+        _status.Text = text;
+        _tips.Show(text, _timeline, _timeline.Width / 3, 4, 5000);
     }
 
-    private void UseTransition(Transition kind, int index)
+    /// <param name="time">Null = at the selected place between two clips.</param>
+    private void UseTransition(Transition kind, double? time)
     {
-        if (index < 1)
+        int index = _timeline.Selected.Index;
+        _status.Text = "";
+        if (time is { } t)
         {
-            _status.Text = _project.Clips.Count < 2 ? "A transition needs two clips. Add a second video, or cut this one with ✂ Split." : "Click the round sign between two clips first, or drag the transition onto it.";
-            return;
+            bool cuts = _project.Clips.Count == 1;
+            index = _project.AddTransitionAt(t, kind);
+            if (index == 0) { Tell("There is only one clip. Put the red line where the transition belongs (not at the very beginning or end), then click the transition again. Or add a second video."); return; }
+            if (cuts) _status.Text = "The clip was cut here and got the transition. Undo takes both back.";
         }
-        _project.SetTransition(index, kind);
+        else _project.SetTransition(index, kind);
         _timeline.Select(new Pick(PickKind.Join, index));
+        if (kind == Transition.None) return;
         PlayTransition(index);
+        // The most common reason for "nothing happens": one recording that was cut, with the same picture on both sides.
+        var (before, after) = (_project.Clips[index - 1], _project.Clips[index]);
+        if (kind is Transition.Dissolve or Transition.Grain && before.Media.File == after.Media.File && Math.Abs(after.In - before.Out) < 1)
+            Tell($"Both clips show the same picture here, so \"{LibraryPanel.NameOf(kind)}\" is hardly visible. Fade black, Slide, Circle or Zoom can be seen better.");
     }
 
     /// <summary>Plays from shortly before to shortly after a transition.</summary>
@@ -366,7 +381,7 @@ public sealed class EditorForm : Form
         }
         ClearHints();
         _timeline.Focus();
-        if (item.Kind == LibraryKind.Transition) { if (line) UseTransition(item.Transition, _timeline.NearestJoin(p.X)); }
+        if (item.Kind == LibraryKind.Transition) { if (line) UseTransition(item.Transition, _timeline.TimeAt(p.X)); }
         else if (line) Use(item, item.Kind == LibraryKind.Video ? _timeline.InsertPlace(p.X).Time : _timeline.TimeAt(p.X), null);
         else if (place != null) Use(item, null, place);
     }
@@ -375,7 +390,7 @@ public sealed class EditorForm : Form
 
     private void AddItem(Overlay item, double? time = null, PointF? place = null)
     {
-        if (_project.Clips.Count == 0) { _status.Text = "Add a video first."; return; }
+        if (_project.Clips.Count == 0) { Tell("Add a video first."); return; }
         double start = Math.Clamp(time ?? _timeline.Position, 0, Math.Max(0, _project.Length - 0.5));
         item = item with { Id = Guid.NewGuid(), Start = start, Length = Math.Min(item.Length, Math.Max(0.5, _project.Length - start)) };
         if (place is { } p) item = item with { X = p.X, Y = p.Y };
@@ -393,7 +408,7 @@ public sealed class EditorForm : Form
 
     private async void AddVideoOnTop(string? file, double? time, PointF? place)
     {
-        if (_project.Clips.Count == 0) { _status.Text = "Add a video first."; return; }
+        if (_project.Clips.Count == 0) { Tell("Add a video first."); return; }
         file ??= Ask("Video on top (picture in picture)", VideoTypes, false).FirstOrDefault();
         if (file == null) return;
         try
@@ -404,9 +419,63 @@ public sealed class EditorForm : Form
         catch (Exception ex) { _status.Text = ex.Message; }
     }
 
+    private static readonly string SoundFilter = "Sound or video|" + string.Join(";", SoundTypes.Select(t => "*" + t)) + ";*.mp4;*.mkv;*.mov;*.webm|All files|*.*";
+    private string? AskSound(string title) => Ask(title, SoundFilter, false).FirstOrDefault();
+
+    /// <summary>A sound file at this place. It moves along when something before it is cut.</summary>
+    private async Task AddSoundAsync(string file, double time)
+    {
+        try
+        {
+            double length = await MediaInfo.ReadSoundLengthAsync(_ffmpeg, file), start = Math.Clamp(time, 0, Math.Max(0, _project.Length - 0.3));
+            var sound = new Sound { Kind = SoundKind.Extra, File = file, FileLength = length, Start = start, Length = Math.Min(length, _project.Length - start) };
+            _project.Set(sound);
+            _timeline.Select(new Pick(PickKind.Sound, -1, sound.Id));
+            _status.Text = "Audio added. Drag the green bar to move it. Volume and fades are on the right.";
+        }
+        catch (Exception ex) { Tell(ex.Message); }
+    }
+
+    /// <summary>The sound of the clip goes off, the chosen file comes in its place.</summary>
+    private async void ReplaceSound(int index)
+    {
+        if (index < 0 || index >= _project.Clips.Count || AskSound("New audio for this clip") is not { } file) return;
+        try
+        {
+            double length = await MediaInfo.ReadSoundLengthAsync(_ffmpeg, file);
+            if (IsDisposed || index >= _project.Clips.Count) return;
+            double clip = _project.Clips[index].Length;
+            _timeline.Select(new Pick(PickKind.Sound, -1, _project.ReplaceSound(index, file, length)));
+            _status.Text = "The sound of the clip is off, the new audio is the green bar below it."
+                + (length < clip - 0.5 ? $" It is {clip - length:0.0} s shorter than the clip; the rest is silent." : "");
+        }
+        catch (Exception ex) { Tell(ex.Message); }
+    }
+
+    /// <summary>Saves the sound of one clip as a file. The edit does not change.</summary>
+    private async void ExtractSound(int index)
+    {
+        if (_exporting != null || index < 0 || index >= _project.Clips.Count) return;
+        var clip = _project.Clips[index];
+        if (!clip.Media.HasAudio || clip.Freeze > 0) { Tell("This clip has no sound."); return; }
+        using var dialog = new SaveFileDialog
+        {
+            Title = "Save the sound of this clip", Filter = "MP3|*.mp3|WAV (best quality, large)|*.wav|M4A|*.m4a", DefaultExt = "mp3", AddExtension = true, OverwritePrompt = true,
+            InitialDirectory = Path.GetDirectoryName(clip.Media.File), FileName = Path.GetFileNameWithoutExtension(clip.Media.File) + " (sound)"
+        };
+        if (dialog.ShowDialog(this) != DialogResult.OK) return;
+        string format = Path.GetExtension(dialog.FileName).TrimStart('.').ToLowerInvariant();
+        if (format is not ("mp3" or "wav" or "m4a")) format = new[] { "mp3", "wav", "m4a" }[Math.Clamp(dialog.FilterIndex - 1, 0, 2)];
+        await SaveAsync(dialog.FileName, new ExportOptions(format, 0, 0, QualityPreset.Balanced, 0, _encoder), SoundOf(clip));
+    }
+
+    /// <summary>An edit with only this clip and its sound.</summary>
+    public static EditState SoundOf(Clip clip) => new()
+    { Clips = System.Collections.Immutable.ImmutableList<Clip>.Empty.Add(clip with { Muted = false, Volume = clip.Volume > 0 ? clip.Volume : 1, Transition = Transition.None }) };
+
     private async Task AddMusicAsync(string file, double? time)
     {
-        if (_project.Clips.Count == 0) { _status.Text = "Add a video first."; return; }
+        if (_project.Clips.Count == 0) { Tell("Add a video first."); return; }
         try
         {
             double length = await MediaInfo.ReadSoundLengthAsync(_ffmpeg, file);
@@ -423,7 +492,7 @@ public sealed class EditorForm : Form
     private void ToggleVoice()
     {
         if (_voiceRecorder != null || _voiceWaiting) { _preview.Stop(); return; }
-        if (_project.Clips.Count == 0) { _status.Text = "Add a video first."; return; }
+        if (_project.Clips.Count == 0) { Tell("Add a video first."); return; }
         if (_timeline.Position > _project.Length - 0.5) _timeline.SetPosition(0);
         _voiceWaiting = true;
         _voiceStart = _timeline.Position;
@@ -507,6 +576,12 @@ public sealed class EditorForm : Form
             ("Split here", Split)
         };
         if (_delete.Enabled) menu.Add(("Delete", Delete));
+        if (_timeline.Selected is { Kind: PickKind.Clip, Index: var clip } && clip < _project.Clips.Count && _project.Clips[clip].Media.HasAudio)
+        {
+            menu.Add(("Extract audio (MP3, WAV, M4A)...", () => ExtractSound(clip)));
+            menu.Add((_project.Clips[clip].Muted ? "Put audio back" : "Remove audio", () => _project.SetClip(clip, _project.Clips[clip] with { Muted = !_project.Clips[clip].Muted })));
+            menu.Add(("Replace audio...", () => ReplaceSound(clip)));
+        }
         if (_group.Enabled) menu.Add(("Group", GroupSelected));
         if (_ungroup.Enabled) menu.Add(("Ungroup", UngroupSelected));
         ShowMenu(_timeline, at, menu);
@@ -514,6 +589,7 @@ public sealed class EditorForm : Form
 
     private void ShowSelection()
     {
+        _library.MarkTransition(_timeline.Selected is { Kind: PickKind.Join, Index: var join } && join < _project.Clips.Count ? _project.Clips[join].Transition : null);
         _panel.ShowFor(_timeline.Selected, _timeline.SelectedIds);
         _screen.SetState(_project.State, _timeline.Selected.Id, _timeline.SelectedIds);
     }
@@ -536,6 +612,9 @@ public sealed class EditorForm : Form
         _timeline.SetPosition(keep ? 0 : Math.Min(r.From, _project.Length));
         ShowFrame();
     }
+
+    /// <summary>A recording begins: it needs the whole PC.</summary>
+    public void StopPlaying() => _preview.Stop();
 
     private void TogglePlay()
     {
@@ -720,10 +799,10 @@ public sealed class EditorForm : Form
     }
 
     /// <summary>Writes to a temporary name first, so a cancelled or failed export never leaves a broken video.</summary>
-    public async Task SaveAsync(string target, ExportOptions options)
+    public async Task SaveAsync(string target, ExportOptions options, EditState? only = null)
     {
         _preview.Stop();
-        var state = _project.State;
+        var state = only ?? _project.State;
         var cancel = _exporting = new CancellationTokenSource();
         string temp = target + ".saving", folder = target + ".parts";
         var watch = Stopwatch.StartNew();
@@ -740,7 +819,7 @@ public sealed class EditorForm : Form
             }, cancel.Token);
             await Task.Run(() => export.RunAsync(temp));
             File.Move(temp, target, overwrite: true);
-            _saved = state;
+            if (only == null) _saved = state;
             _status.Text = $"Saved in {watch.Elapsed.TotalSeconds:0.0} s{(export.Copied > 0.01 ? $" ({export.Copied * 100:0} % copied without quality loss)" : "")}: {target}";
             Exported?.Invoke(target);
         }
