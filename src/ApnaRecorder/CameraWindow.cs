@@ -15,6 +15,7 @@ public sealed class CameraWindow : FloatingPanel
     private readonly Bitmap _bitmap;
     private readonly SizeF _design;
     private readonly Rectangle _area;
+    private readonly OverlayMask _shape;
     private int _painting; // 1 = a picture is on its way to the screen
 
     public event Action? HideClicked, FirstPicture;
@@ -29,8 +30,9 @@ public sealed class CameraWindow : FloatingPanel
     /// <param name="picture">Size of the webcam picture in the video.</param>
     /// <param name="recorded">Recorded area on the screen.</param>
     /// <param name="zoom">Screen pixels per video pixel, above 1 when the video is made smaller than the screen.</param>
-    public CameraWindow(Size picture, Rectangle recorded, double zoom)
+    public CameraWindow(Size picture, Rectangle recorded, double zoom, OverlayMask shape = OverlayMask.Rectangle)
     {
+        _shape = shape;
         _bitmap = new Bitmap(picture.Width, picture.Height, PixelFormat.Format32bppRgb);
         _area = recorded;
         var screen = Screen.FromRectangle(recorded);
@@ -39,7 +41,8 @@ public sealed class CameraWindow : FloatingPanel
         _design = new SizeF((float)(picture.Width * zoom + 0.5) / scale, (float)(picture.Height * zoom + 0.5) / scale);
         Buttons.Add(new PanelButton
         {
-            Bounds = new RectangleF(_design.Width - 24, 4, 20, 20), Click = () => HideClicked?.Invoke(),
+            // The corner of a round picture is not there.
+            Bounds = new RectangleF(shape is OverlayMask.Circle or OverlayMask.Oval ? _design.Width / 2 - 10 : _design.Width - 24, shape is OverlayMask.Rectangle or OverlayMask.Square ? 4 : 7, 20, 20), Click = () => HideClicked?.Invoke(),
             Shown = () => MouseInside,
             Draw = (g, r) =>
             {
@@ -49,6 +52,28 @@ public sealed class CameraWindow : FloatingPanel
             }
         });
         PlaceOn(screen);
+    }
+
+    protected override void OnSizeChanged(EventArgs e) { base.OnSizeChanged(e); CutShape(); }
+    protected override void OnShown(EventArgs e) { base.OnShown(e); CutShape(); }
+
+    private void CutShape()
+    {
+        if (_shape is OverlayMask.Rectangle or OverlayMask.Square || Width < 8 || Height < 8) return;
+        using var path = new GraphicsPath();
+        if (_shape == OverlayMask.Rounded)
+        {
+            float d = Math.Min(Width, Height) * 0.28f;
+            path.AddArc(0, 0, d, d, 180, 90);
+            path.AddArc(Width - d, 0, d, d, 270, 90);
+            path.AddArc(Width - d, Height - d, d, d, 0, 90);
+            path.AddArc(0, Height - d, d, d, 90, 90);
+            path.CloseFigure();
+        }
+        else path.AddEllipse(0, 0, Width, Height);
+        var old = Region;
+        Region = new Region(path);
+        old?.Dispose();
     }
 
     /// <summary>Called on the camera thread with every new picture.</summary>
