@@ -106,8 +106,7 @@ public sealed class MainForm : Form
     private readonly System.Windows.Forms.Timer _deviceTimer = new() { Interval = 1200 }; // waits until Windows has finished connecting a device
     private readonly System.Windows.Forms.Timer _uiTimer = new() { Interval = 200 }; // smooth level animation
 
-    private static string SettingsPath => Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "ApnaRecorder", "settings.json");
+    private static string SettingsPath => Path.Combine(StorePackage.DataFolder, "settings.json");
 
     public MainForm()
     {
@@ -208,6 +207,7 @@ public sealed class MainForm : Form
 
         Shown += async (_, _) =>
         {
+            StorePackage.AskForCaptureWithoutBorder();
             SystemInterop.DisablePowerThrottling(Process.GetCurrentProcess());
             await DetectEncoderAsync();
             // Called on another thread by Windows, so go through the message queue.
