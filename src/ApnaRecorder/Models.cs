@@ -53,6 +53,12 @@ public sealed class RecordingSettings
 
     public bool RecordCursor { get; set; } = true;
 
+    public PointerLook Pointer { get; set; } = PointerLook.Windows;
+
+    /// <summary>The pointer is painted by our FFmpeg filter (see <see cref="Pointers"/>), not by the capture. False only when
+    /// that does not work on this PC.</summary>
+    public bool EvenPointer { get; set; } = true;
+
     /// <summary>Draw a small ring where clicks happen (red = left, blue = right).</summary>
     public bool HighlightClicks { get; set; } = true;
 
