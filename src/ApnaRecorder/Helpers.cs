@@ -36,6 +36,29 @@ public static class WindowEnumerator
         return result;
     }
 
+    [DllImport("user32.dll")] private static extern bool IsIconic(IntPtr hWnd);
+    [DllImport("user32.dll")] private static extern int GetWindowLong(IntPtr hWnd, int index);
+    [DllImport("dwmapi.dll")] private static extern int DwmGetWindowAttribute(IntPtr hWnd, int attribute, out Rect value, int size);
+    [DllImport("dwmapi.dll")] private static extern int DwmGetWindowAttribute(IntPtr hWnd, int attribute, out int value, int size);
+
+    /// <summary>Places of all windows that can be seen, the front one first. Without the invisible borders Windows puts around them.</summary>
+    public static List<Rectangle> VisibleAreas()
+    {
+        var result = new List<Rectangle>();
+        EnumWindows((hWnd, _) =>
+        {
+            if (!IsWindowVisible(hWnd) || IsIconic(hWnd)) return true;
+            GetWindowThreadProcessId(hWnd, out uint owner);
+            if (owner == (uint)Environment.ProcessId && (GetWindowLong(hWnd, -20) & 0x80) != 0) return true; // our own small panels
+            try { if (DwmGetWindowAttribute(hWnd, 14, out int cloaked, sizeof(int)) >= 0 && cloaked != 0) return true; } catch { /* no DWM */ } // sleeping Store apps, other desktops
+            Rect r = default;
+            try { if (DwmGetWindowAttribute(hWnd, 9, out r, Marshal.SizeOf<Rect>()) < 0) GetWindowRect(hWnd, out r); } catch { GetWindowRect(hWnd, out r); }
+            if (r.Right > r.Left && r.Bottom > r.Top) result.Add(Rectangle.FromLTRB(r.Left, r.Top, r.Right, r.Bottom));
+            return true;
+        }, IntPtr.Zero);
+        return result;
+    }
+
     public static Size WindowSize(IntPtr hWnd) =>
         GetWindowRect(hWnd, out var r)
             ? new Size(Math.Max(2, r.Right - r.Left), Math.Max(2, r.Bottom - r.Top))
