@@ -18,13 +18,15 @@ public static class Ffmpeg
         string[] candidates =
         {
             Path.Combine(baseDir, "ffmpeg", "ffmpeg.exe"),
-            Path.Combine(baseDir, "ffmpeg.exe"),
-            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
-                "ApnaRecorder", "ffmpeg", "ffmpeg.exe")
+            Path.Combine(baseDir, "ffmpeg.exe")
         };
 
         foreach (var c in candidates)
             if (File.Exists(c)) return c;
+        if (StorePackage.IsStore) return null; // only the ffmpeg.exe that Microsoft has checked and signed
+
+        var own = Path.Combine(StorePackage.DataFolder, "ffmpeg", "ffmpeg.exe");
+        if (File.Exists(own)) return own;
 
         // Last resort: ffmpeg on PATH.
         var path = Environment.GetEnvironmentVariable("PATH") ?? "";
