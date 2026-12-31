@@ -99,16 +99,58 @@ public static class EditorDraw
         // Read into memory first, or the file would stay locked while the editor is open.
         using var data = new MemoryStream(File.ReadAllBytes(o.File));
         using var source = new Bitmap(data);
-        int w = Math.Max(2, (int)Math.Round(o.Width * canvas.Width)), h = Math.Max(2, (int)Math.Round(w * (double)source.Height / source.Width));
+        var part = new Rectangle(0, 0, source.Width, source.Height);
+        if (EditorShape.IsEqualSided(o))
+        {
+            int side = Math.Min(source.Width, source.Height);
+            part = new Rectangle((source.Width - side) / 2, (source.Height - side) / 2, side, side);
+        }
+        int w = Math.Max(2, (int)Math.Round(o.Width * canvas.Width)), h = Math.Max(2, (int)Math.Round(w * (double)part.Height / part.Width));
         var picture = new Bitmap(w, h, PixelFormat.Format32bppArgb);
         picture.SetResolution(96, 96);
-        using var g = Graphics.FromImage(picture);
-        g.InterpolationMode = InterpolationMode.HighQualityBicubic;
-        g.PixelOffsetMode = PixelOffsetMode.HighQuality;
-        using var clean = new ImageAttributes();
-        clean.SetWrapMode(WrapMode.TileFlipXY); // no pale line around the picture
-        g.DrawImage(source, new Rectangle(0, 0, w, h), 0, 0, source.Width, source.Height, GraphicsUnit.Pixel, clean);
-        return picture;
+        using (var g = Graphics.FromImage(picture))
+        {
+            g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+            g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+            using var clean = new ImageAttributes();
+            clean.SetWrapMode(WrapMode.TileFlipXY); // no pale line around the picture
+            g.DrawImage(source, new Rectangle(0, 0, w, h), part.X, part.Y, part.Width, part.Height, GraphicsUnit.Pixel, clean);
+        }
+        return EditorShape.IsPlain(o) ? picture : Shaped(picture, o, canvas);
+    }
+
+    /// <summary>Cuts the picture to its outline and adds border and shadow.</summary>
+    private static Bitmap Shaped(Bitmap picture, Overlay o, Size canvas)
+    {
+        int w = picture.Width, h = picture.Height;
+        if (o.Mask is OverlayMask.Rounded or OverlayMask.Circle or OverlayMask.Oval)
+        {
+            var mask = EditorShape.Mask(o, w, h);
+            var data = picture.LockBits(new Rectangle(0, 0, w, h), ImageLockMode.ReadWrite, PixelFormat.Format32bppArgb);
+            var line = new byte[w * 4];
+            for (int y = 0; y < h; y++)
+            {
+                System.Runtime.InteropServices.Marshal.Copy(data.Scan0 + y * data.Stride, line, 0, line.Length);
+                for (int x = 0; x < w; x++) line[x * 4 + 3] = (byte)(line[x * 4 + 3] * mask[y * w + x] / 255);
+                System.Runtime.InteropServices.Marshal.Copy(line, 0, data.Scan0 + y * data.Stride, line.Length);
+            }
+            picture.UnlockBits(data);
+        }
+        if (EditorShape.Frame(o, w, h, canvas) is not { } frame) return picture;
+        using var edge = new Bitmap(frame.W, frame.H, PixelFormat.Format32bppArgb);
+        edge.SetResolution(96, 96);
+        var bits = edge.LockBits(new Rectangle(0, 0, frame.W, frame.H), ImageLockMode.WriteOnly, PixelFormat.Format32bppArgb);
+        for (int y = 0; y < frame.H; y++) System.Runtime.InteropServices.Marshal.Copy(frame.Data, y * frame.W * 4, bits.Scan0 + y * bits.Stride, frame.W * 4);
+        edge.UnlockBits(bits);
+        var result = new Bitmap(frame.W, frame.H, PixelFormat.Format32bppArgb);
+        result.SetResolution(96, 96);
+        using (var g = Graphics.FromImage(result))
+        {
+            g.DrawImage(picture, new Rectangle((frame.W - w) / 2, (frame.H - h) / 2, w, h));
+            g.DrawImage(edge, new Rectangle(0, 0, frame.W, frame.H));
+        }
+        picture.Dispose();
+        return result;
     }
 
     private static Bitmap Shape(Overlay o, Size canvas)
