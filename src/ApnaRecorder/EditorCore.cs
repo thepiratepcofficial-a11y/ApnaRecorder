@@ -54,11 +54,14 @@ public enum CanvasShape { Original, Wide16x9, Tall9x16, Square1x1, Tall4x5 }
 /// <summary>What fills the canvas when the video has another shape.</summary>
 public enum CanvasFill { Bars, Crop, Blur }
 
-public enum Transition { None, Dissolve, FadeBlack, FadeWhite, Wipe, Slide }
+public enum Transition { None, Dissolve, FadeBlack, FadeWhite, Wipe, Slide, WipeRight, SlideRight, SlideUp, ZoomIn, Circle, Blur, Pixels, Grain }
 
 /// <summary>A kept part of a video file, from <paramref name="In"/> to <paramref name="Out"/> seconds.</summary>
 public sealed record Clip(MediaInfo Media, double In, double Out)
 {
+    public Guid Id { get; init; } = Guid.NewGuid();
+    /// <summary>Clips and items with the same number belong together. Empty = no group.</summary>
+    public Guid Group { get; init; }
     public double Speed { get; init; } = 1;
     /// <summary>Above 0: the picture at <see cref="In"/> stands still for so many seconds, without sound.</summary>
     public double Freeze { get; init; }
@@ -106,6 +109,7 @@ public sealed record Clip(MediaInfo Media, double In, double Out)
 public abstract record Item
 {
     public Guid Id { get; init; } = Guid.NewGuid();
+    public Guid Group { get; init; }
     public double Start { get; init; }
     public double Length { get; init; } = 4;
     public double End => Start + Length;
@@ -114,8 +118,8 @@ public abstract record Item
     public virtual Item WithoutBegin(double seconds) => this with { Start = Start + seconds, Length = Length - seconds };
 }
 
-public enum OverlayKind { Text, Shape, Image, Video }
-public enum ShapeKind { Arrow, Box, Circle, Highlight, Check, Cross, Star, Heart, Bubble }
+public enum OverlayKind { Text, Shape, Image, Video, Blur }
+public enum ShapeKind { Arrow, Box, Circle, Highlight, Check, Cross, Star, Heart, Bubble, Bar, Line, Pointer, Play, Bell, Question, Warning }
 public enum TextMotion { None, SlideIn, Credits }
 
 /// <summary>Text, sticker, picture or small video above the main video. Places and sizes are parts of the canvas (0..1).</summary>
@@ -126,6 +130,9 @@ public sealed record Overlay : Item
     public double Y { get; init; } = 0.5;
     /// <summary>Width as part of the canvas width. For text: the line width at which it wraps.</summary>
     public double Width { get; init; } = 0.3;
+    /// <summary>Height as part of the canvas height, for shapes that can be stretched. 0 = follows from the width.</summary>
+    public double Height { get; init; }
+    public bool CanStretch => Kind == OverlayKind.Blur || Kind == OverlayKind.Shape && Height > 0;
     public double Opacity { get; init; } = 1;
     public double FadeIn { get; init; }
     public double FadeOut { get; init; }
@@ -143,6 +150,10 @@ public sealed record Overlay : Item
 
     public ShapeKind Shape { get; init; }
     public string File { get; init; } = "";
+
+    /// <summary>For a blurred area: 0..1, and squares instead of blur.</summary>
+    public double Strength { get; init; } = 0.5;
+    public bool Squares { get; init; }
 
     public MediaInfo? Media { get; init; }
     public double In { get; init; }
@@ -291,7 +302,9 @@ public sealed class EditProject
         from = Math.Max(0, from);
         to = Math.Min(Length, to);
         if (to - from < Shortest / 2) return;
-        var clips = Slice(0, from).Concat(Slice(to, Length).Select((c, i) => i == 0 ? c with { Transition = Transition.None } : c));
+        var before = Slice(0, from);
+        // A clip that is cut in its middle becomes two, and each needs its own number.
+        var clips = before.Concat(Slice(to, Length).Select((c, i) => i == 0 ? c with { Transition = Transition.None, Id = before.Any(b => b.Id == c.Id) ? Guid.NewGuid() : c.Id } : c));
         Apply(State with
         {
             Clips = clips.ToImmutableList(),
@@ -352,29 +365,124 @@ public sealed class EditProject
     public void RemoveClip(int index)
     {
         if (index < 0 || index >= Clips.Count) return;
-        if (Clips.Count == 1) { Apply(State with { Clips = ImmutableList<Clip>.Empty }); return; }
-        double from = State.StartOf(index) + State.OverlapAt(index), to = State.EndOf(index);
-        var list = Clips.RemoveAt(index);
+        Apply(WithoutClip(State, index));
+    }
+
+    private static EditState WithoutClip(EditState s, int index)
+    {
+        if (s.Clips.Count == 1) return s with { Clips = ImmutableList<Clip>.Empty };
+        double from = s.StartOf(index) + s.OverlapAt(index), to = s.EndOf(index);
+        var list = s.Clips.RemoveAt(index);
         if (index == 0) list = list.SetItem(0, list[0] with { Transition = Transition.None });
-        Apply(State with
+        return s with
         {
             Clips = list,
-            Overlays = State.Overlays.SelectMany(o => Cut(o, from, to)).ToImmutableList(),
-            Sounds = State.Sounds.SelectMany(s => s.Kind == SoundKind.Music ? new[] { s } : Cut(s, from, to)).ToImmutableList()
+            Overlays = s.Overlays.SelectMany(o => Cut(o, from, to)).ToImmutableList(),
+            Sounds = s.Sounds.SelectMany(x => x.Kind == SoundKind.Music ? new[] { x } : Cut(x, from, to)).ToImmutableList()
+        };
+    }
+
+    /// <summary>
+    /// Puts videos at this moment. Inside a clip the clip is cut there; near its beginning or end they go between the clips.
+    /// Everything after it moves to the right, only music stays. Returns the number of the first new clip.
+    /// </summary>
+    public int InsertAt(double time, IReadOnlyList<MediaInfo> videos)
+    {
+        var added = videos.Select(m => new Clip(m, 0, m.Duration)).ToList();
+        if (added.Count == 0) return -1;
+        var clips = Clips;
+        int index = clips.Count;
+        if (time < State.Length - Shortest && State.Locate(time) is { } at)
+        {
+            double local = time - State.StartOf(at.Index);
+            // Not inside a transition: there two clips are visible at the same time.
+            if (local <= Math.Max(Shortest, State.OverlapAt(at.Index))) (index, time) = (at.Index, State.StartOf(at.Index) + State.OverlapAt(at.Index));
+            else if (SplitState(time) is { } split) (clips, index) = split;
+            else (index, time) = (at.Index + 1, State.EndOf(at.Index));
+        }
+        else time = State.Length;
+        if (index == 0) time = 0;
+        double before = State.Length;
+        var next = State with { Clips = clips.InsertRange(index, added) };
+        double longer = next.Length - before;
+        T Shift<T>(T item) where T : Item => item.Start >= time - 0.01 ? (T)(item with { Start = item.Start + longer }) : item;
+        if (before > 0)
+            next = next with
+            {
+                Overlays = next.Overlays.Select(Shift).ToImmutableList(),
+                Sounds = next.Sounds.Select(s => s.Kind == SoundKind.Music ? s : Shift(s)).ToImmutableList()
+            };
+        Apply(next);
+        return index;
+    }
+
+    // ------------------------------------------------------------- several
+
+    /// <summary>Everything that belongs together with these ids.</summary>
+    public static HashSet<Guid> WithGroups(EditState s, IEnumerable<Guid> ids)
+    {
+        var result = ids.ToHashSet();
+        var groups = Members(s).Where(m => m.Group != Guid.Empty && result.Contains(m.Id)).Select(m => m.Group).ToHashSet();
+        result.UnionWith(Members(s).Where(m => groups.Contains(m.Group)).Select(m => m.Id));
+        return result;
+    }
+
+    public static IEnumerable<(Guid Id, Guid Group)> Members(EditState s) =>
+        s.Clips.Select(c => (c.Id, c.Group)).Concat(s.Overlays.Select(o => (o.Id, o.Group))).Concat(s.Sounds.Select(x => (x.Id, x.Group)));
+
+    /// <summary>Makes one group of these things, or takes them out of their groups.</summary>
+    public void SetGroup(IReadOnlyCollection<Guid> ids, bool together)
+    {
+        var group = together ? Guid.NewGuid() : Guid.Empty;
+        Apply(State with
+        {
+            Clips = State.Clips.ConvertAll(c => ids.Contains(c.Id) ? c with { Group = group } : c),
+            Overlays = State.Overlays.ConvertAll(o => ids.Contains(o.Id) ? o with { Group = group } : o),
+            Sounds = State.Sounds.ConvertAll(s => ids.Contains(s.Id) ? s with { Group = group } : s)
         });
     }
 
-    /// <summary>Puts a clip in front of the clip that is now at <paramref name="target"/> (Clips.Count = at the end).</summary>
-    public void MoveClipTo(int index, int target)
+    public void RemoveMany(IReadOnlyCollection<Guid> ids)
     {
-        if (index < 0 || index >= Clips.Count || target == index || target == index + 1) return;
-        var clip = Clips[index];
-        Apply(State with { Clips = Clips.RemoveAt(index).Insert(Math.Clamp(target > index ? target - 1 : target, 0, Clips.Count - 1), clip) });
+        if (ids.Count == 0) return;
+        var next = State with { Overlays = State.Overlays.RemoveAll(o => ids.Contains(o.Id)), Sounds = State.Sounds.RemoveAll(s => ids.Contains(s.Id)) };
+        for (int i = next.Clips.Count - 1; i >= 0; i--) if (ids.Contains(next.Clips[i].Id)) next = WithoutClip(next, i);
+        Apply(next);
     }
 
-    public void MoveClip(int index, int by)
+    /// <summary>Changes several items in one step.</summary>
+    public void SetMany(IReadOnlyCollection<Item> items, string? key = null)
     {
-        if (index + by >= 0 && index + by < Clips.Count) MoveClipTo(index, by > 0 ? index + by + 1 : index + by);
+        var changed = items.ToDictionary(i => i.Id);
+        Apply(State with
+        {
+            Overlays = State.Overlays.ConvertAll(o => changed.TryGetValue(o.Id, out var n) ? (Overlay)n : o),
+            Sounds = State.Sounds.ConvertAll(s => changed.TryGetValue(s.Id, out var n) ? (Sound)n : s)
+        }, key);
+    }
+
+    /// <summary>
+    /// Puts clips in front of the clip that is now at <paramref name="target"/> (Clips.Count = at the end).
+    /// Selected text, stickers and sounds move by the same time as the first of the clips.
+    /// </summary>
+    public void MoveMany(IReadOnlyCollection<Guid> ids, int target)
+    {
+        var moving = Clips.Where(c => ids.Contains(c.Id)).ToList();
+        if (moving.Count == 0) return;
+        double was = State.StartOf(Clips.FindIndex(c => c.Id == moving[0].Id));
+        int place = Clips.Take(target).Count(c => !ids.Contains(c.Id));
+        var list = Clips.RemoveAll(c => ids.Contains(c.Id)).InsertRange(place, moving);
+        if (list.Select(c => c.Id).SequenceEqual(Clips.Select(c => c.Id))) return;
+        list = list.SetItem(0, list[0] with { Transition = Transition.None });
+        var next = State with { Clips = list };
+        double by = next.StartOf(place) - was;
+        T Shift<T>(T item) where T : Item => ids.Contains(item.Id) ? (T)(item with { Start = Math.Max(0, item.Start + by) }) : item;
+        Apply(next with { Overlays = next.Overlays.Select(Shift).ToImmutableList(), Sounds = next.Sounds.Select(Shift).ToImmutableList() });
+    }
+
+    public void MoveClipTo(int index, int target)
+    {
+        if (index >= 0 && index < Clips.Count) MoveMany(new[] { Clips[index].Id }, target);
     }
 
     /// <summary>Changes one clip. What comes after it moves along when its length changes.</summary>
@@ -385,7 +493,9 @@ public sealed class EditProject
         double moved = next.EndOf(index) - end;
         if (Math.Abs(moved) > 1e-6)
         {
-            T Shift<T>(T item) where T : Item => item.Start >= end - 0.01 ? (T)(item with { Start = Math.Max(0, item.Start + moved) }) : item;
+            // Items of the same group that end together with the clip still do so afterwards.
+            T Shift<T>(T item) where T : Item => item.Start >= end - 0.01 ? (T)(item with { Start = Math.Max(0, item.Start + moved) })
+                : item.Group != Guid.Empty && item.Group == clip.Group && Math.Abs(item.End - end) < 0.1 ? (T)(item with { Length = Math.Max(0.1, Longest(item, item.Length + moved)) }) : item;
             next = next with
             {
                 Overlays = next.Overlays.Select(Shift).ToImmutableList(),
@@ -393,6 +503,21 @@ public sealed class EditProject
             };
         }
         Apply(next, key);
+    }
+
+    /// <summary>No longer than the file behind it.</summary>
+    public static double Longest(Item item, double length) => item switch
+    {
+        Sound { Loop: false } s => Math.Min(length, (s.FileLength - s.In) / s.Speed),
+        Overlay { Kind: OverlayKind.Video } o => Math.Min(length, o.Media!.Duration - o.In),
+        _ => length
+    };
+
+    /// <summary>Transition between a clip and the one before it.</summary>
+    public void SetTransition(int index, Transition kind, double? seconds = null)
+    {
+        if (index < 1 || index >= Clips.Count) return;
+        SetClip(index, Clips[index] with { Transition = kind, TransitionSeconds = seconds ?? Clips[index].TransitionSeconds });
     }
 
     /// <summary>Cuts the clip at this moment into two. False when there is nothing to cut.</summary>
@@ -410,8 +535,8 @@ public sealed class EditProject
         double local = time - State.StartOf(at.Index);
         if (local < Shortest || clip.Length - local < Shortest) return null;
         var (first, second) = clip.Freeze > 0
-            ? (clip with { Freeze = local }, clip with { Freeze = clip.Freeze - local, Transition = Transition.None })
-            : (clip with { Out = at.FileTime, FadeOut = 0 }, clip with { In = at.FileTime, FadeIn = 0, Transition = Transition.None });
+            ? (clip with { Freeze = local }, clip with { Freeze = clip.Freeze - local, Transition = Transition.None, Id = Guid.NewGuid() })
+            : (clip with { Out = at.FileTime, FadeOut = 0 }, clip with { In = at.FileTime, FadeIn = 0, Transition = Transition.None, Id = Guid.NewGuid() });
         return (Clips.SetItem(at.Index, first).Insert(at.Index + 1, second), at.Index + 1);
     }
 
@@ -419,7 +544,7 @@ public sealed class EditProject
     public void FreezeAt(double time, double seconds)
     {
         if (State.Locate(time) is not { } at) return;
-        var still = Clips[at.Index] with { In = at.FileTime, Freeze = seconds, Transition = Transition.None, FadeIn = 0, FadeOut = 0 };
+        var still = Clips[at.Index] with { In = at.FileTime, Freeze = seconds, Id = Guid.NewGuid(), Transition = Transition.None, FadeIn = 0, FadeOut = 0 };
         var split = SplitState(time);
         var clips = split is { } s ? s.Clips.Insert(s.Second, still) : Clips.Insert(at.Index + (time - State.StartOf(at.Index) < Shortest ? 0 : 1), still);
         T Shift<T>(T item) where T : Item => item.Start >= time ? (T)(item with { Start = item.Start + seconds }) : item;
