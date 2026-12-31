@@ -6,18 +6,21 @@ namespace ApnaRecorder;
 /// <summary>"Test webcam": shows the live camera picture with the chosen background, as it will be in the video. Not visible in recordings.</summary>
 public sealed class CameraPreviewForm : Form
 {
-    private static readonly Size Picture = new(640, 360);
+    private readonly Size Picture;
     private readonly CameraFeed _feed;
     private readonly PictureBox _view = new() { Dock = DockStyle.Fill, BackColor = Color.Black, SizeMode = PictureBoxSizeMode.Zoom };
     private readonly Label _text = new() { Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleLeft, AutoEllipsis = true };
     private readonly System.Windows.Forms.Timer _timer = new() { Interval = 33 };
-    private readonly Bitmap _bitmap = new(Picture.Width, Picture.Height, PixelFormat.Format32bppRgb);
+    private readonly Bitmap _bitmap;
     private byte[]? _shown;
 
     [DllImport("user32.dll")] private static extern bool SetWindowDisplayAffinity(IntPtr window, uint affinity);
 
     public CameraPreviewForm(string ffmpeg, CameraDevice device, CameraLook look)
     {
+        Picture = look.IsEqualSided ? new Size(480, 480) : new Size(640, 360);
+        _bitmap = new Bitmap(Picture.Width, Picture.Height, PixelFormat.Format32bppArgb);
+        _view.BackColor = look.HasOutline ? Color.FromArgb(205, 212, 222) : Color.Black;
         Text = "Webcam preview - " + device.Name;
         Font = new Font("Segoe UI", 10);
         ClientSize = new Size(Picture.Width, Picture.Height + 52);
