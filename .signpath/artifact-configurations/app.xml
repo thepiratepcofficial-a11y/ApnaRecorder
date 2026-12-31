@@ -1,11 +1,15 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- SignPath artifact configuration "app": signs only our own program, not ffmpeg.exe. -->
+<!-- SignPath artifact configuration "app": our own program and the uninstaller, not ffmpeg.exe. -->
 <artifact-configuration xmlns="http://signpath.io/artifact-configuration/v1">
   <parameters>
     <parameter name="version" required="true" />
   </parameters>
   <zip-file>
     <pe-file path="ApnaRecorder.exe" product-name="ApnaRecorder" product-version="${version}">
+      <authenticode-sign />
+    </pe-file>
+    <!-- Made by Inno Setup while our installer is built -->
+    <pe-file path="uninstaller.exe">
       <authenticode-sign />
     </pe-file>
   </zip-file>
