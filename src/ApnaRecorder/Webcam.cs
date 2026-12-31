@@ -187,8 +187,6 @@ public sealed class CameraFeed : IDisposable
     private volatile byte[]? _waiting;
     private string _how = "";
 
-    /// <summary>What worked last time, so the next start is quick.</summary>
-    private static readonly Dictionary<string, string> WorkingOptions = new();
     private const string UseMediaFoundation = "mf";
 
     public CameraDevice Device { get; }
@@ -285,7 +283,7 @@ public sealed class CameraFeed : IDisposable
                 {
                     if (_stop.IsCancellationRequested) return;
                     delivered = options == UseMediaFoundation ? await PlayMediaFoundationAsync() : await PlayDirectShowAsync(options);
-                    if (delivered) { lock (WorkingOptions) WorkingOptions[Device.Name] = options; break; }
+                    if (delivered) { StartCache.Set("camera", Device.Name, options); break; } // so the next start is quick
                 }
             }
             catch (Exception ex) { Error = ex.Message; }
@@ -299,8 +297,7 @@ public sealed class CameraFeed : IDisposable
 
     private async IAsyncEnumerable<string> WaysToOpenAsync()
     {
-        string? known;
-        lock (WorkingOptions) WorkingOptions.TryGetValue(Device.Name, out known);
+        string? known = StartCache.Get("camera", Device.Name);
         if (known != null) yield return known;
         if (Device.DirectShowId != null)
         {
