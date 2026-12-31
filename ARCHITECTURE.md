@@ -46,6 +46,24 @@ no pixel work on the CPU.
 - It works in normal memory (NV12, YUV420P), so `GpuDirect` is only used when no pointer is recorded.
 - An own look is a raw BGRA file in `%AppData%\ApnaRecorder`; FFmpeg is started in that folder because paths in filters are hard to quote.
 - `Ffmpeg.CheckPointerAsync` tests the filter first. If it does not run, the capture paints the pointer as before.
+- **Never a second pointer.** With Desktop Duplication Windows may paint its own pointer into the desktop image; then a
+  picture of it stays at one place until something changes there. Only Windows Graphics Capture promises a screen without
+  the pointer, so it comes first when we paint the pointer (Windows 11). Patch 0005: `gfxcapture` fails when the pointer
+  cannot be left out, and `ddagrab` writes `pointer-in-picture` when Windows paints it; then `CaptureCommand.PointerInPicture`
+  avoids Desktop Duplication from the next recording on. After the first picture of every part, `ScreenRefresh` makes
+  Windows paint the whole screen once more (not needed with Windows Graphics Capture).
+
+### Start of a recording (`Countdown.cs`)
+
+- `RecorderEngine.StartAsync(settings, ready)`: camera and capture method are prepared first, then `ready` minimizes the
+  window and counts down, then the capture starts. So nothing is late after the "1", and neither the number nor our window
+  is in the video. Cancelling throws `OperationCanceledException`; a part that has begun is deleted (`Discard`).
+
+### Transitions between equal pictures (`EditorGraph.Mix`)
+
+- After a cut inside one recording both sides show the same screen. A crossfade, wipe, circle or dissolve between two equal
+  pictures cannot be seen. When both clips come from the same file, the crossfade gets darker in the middle, wipes get a
+  bright line, circle and dissolve go through black. The length stays the same, preview and export use the same graph.
 - `FindCaptureMethodAsync` tries every method twice and never remembers a slow one, so one failed test cannot slow down a whole day.
 
 ### Webcam
