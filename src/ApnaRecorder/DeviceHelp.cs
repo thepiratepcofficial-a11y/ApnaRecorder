@@ -19,8 +19,7 @@ public static class DeviceHelp
     public static DeviceProblem? Microphone()
     {
         if (IsBlocked("microphone"))
-            return new("Windows is blocking the microphone for desktop apps. Turn on \"Microphone access\" and " +
-                       "\"Let desktop apps access your microphone\".", MicPrivacyPage);
+            return new("Windows is blocking the microphone. Turn on \"Microphone access\" and " + Switch("microphone") + ".", MicPrivacyPage);
         int active = 0, disabled = 0, unplugged = 0;
         try
         {
@@ -49,18 +48,22 @@ public static class DeviceHelp
     }
 
     public static DeviceProblem Webcam() => IsBlocked("webcam")
-        ? new("Windows is blocking the camera for desktop apps. Turn on \"Camera access\" and " +
-              "\"Let desktop apps access your camera\".", CameraPrivacyPage)
+        ? new("Windows is blocking the camera. Turn on \"Camera access\" and " + Switch("camera") + ".", CameraPrivacyPage)
         : new("Windows sees no camera. Connect a USB webcam; it will appear here by itself. If one is already connected, " +
               "try another USB port and check that Device Manager lists it under Cameras.", null);
 
-    /// <summary>Privacy switches: for the whole PC, for this user, and for normal desktop programs.</summary>
+    /// <summary>An app from the Store has its own switch, all other programs share one.</summary>
+    public static string Switch(string device) => StorePackage.IsStore
+        ? "the switch of ApnaRecorder in the list below it"
+        : $"\"Let desktop apps access your {device}\"";
+
+    /// <summary>Privacy switches: for the whole PC, for this user, and for this app or for normal desktop programs.</summary>
     public static bool IsBlocked(string capability)
     {
         const string store = @"SOFTWARE\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\";
         return Denied(Registry.LocalMachine, store + capability)
             || Denied(Registry.CurrentUser, store + capability)
-            || Denied(Registry.CurrentUser, store + capability + @"\NonPackaged");
+            || Denied(Registry.CurrentUser, store + capability + @"\" + (StorePackage.FamilyName ?? "NonPackaged"));
     }
 
     private static bool Denied(RegistryKey root, string path)
