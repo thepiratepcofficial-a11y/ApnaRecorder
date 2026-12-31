@@ -1,0 +1,74 @@
+ddagrab, gfxcapture: never a second mouse pointer.
+
+With draw_mouse=0 / capture_cursor=0 the pointer must not be in the picture. gfxcapture now fails when Windows
+cannot leave it out, and ddagrab reports when Windows has painted it into the desktop image itself.
+
+diff --git a/libavfilter/vsrc_ddagrab.c b/libavfilter/vsrc_ddagrab.c
+index fd0790d..720fcc2 100644
+--- a/libavfilter/vsrc_ddagrab.c
++++ b/libavfilter/vsrc_ddagrab.c
+@@ -105,6 +105,7 @@ typedef struct DdagrabContext {
+     int        allow_fallback;
+     int        force_fmt;
+     int        dup_frames;
++    int        painted_pointer; ///< mouse movements seen while Windows itself painted the pointer into the desktop image
+ } DdagrabContext;
+ 
+ #define OFFSET(x) offsetof(DdagrabContext, x)
+@@ -686,6 +687,29 @@ static int update_mouse_pointer(AVFilterContext *avctx, DXGI_OUTDUPL_FRAME_INFO
+     return 0;
+ }
+ 
++/**
++ * With draw_mouse=0 the pointer must not be in the picture. But sometimes (some drivers, mouse trails, remote
++ * sessions, ...) Windows paints it into the desktop image itself. Then the duplication calls it "not visible"
++ * although it is shown on this screen. Nothing can remove it here, so tell the caller once.
++ */
++static void detect_painted_pointer(AVFilterContext *avctx, const DXGI_OUTDUPL_FRAME_INFO *frame_info)
++{
++    DdagrabContext *dda = avctx->priv;
++    CURSORINFO cursor = { .cbSize = sizeof(cursor) };
++
++    if (dda->painted_pointer >= 5 || !frame_info->LastMouseUpdateTime.QuadPart)
++        return;
++    if (frame_info->PointerPosition.Visible) {
++        dda->painted_pointer = 0;
++        return;
++    }
++    if (!GetCursorInfo(&cursor) || !(cursor.flags & CURSOR_SHOWING) || (cursor.flags & 2 /* CURSOR_SUPPRESSED */) ||
++        !PtInRect(&dda->output_desc.DesktopCoordinates, cursor.ptScreenPos))
++        return;
++    if (++dda->painted_pointer == 5)
++        av_log(avctx, AV_LOG_ERROR, "pointer-in-picture\n");
++}
++
+ static int next_frame_internal(AVFilterContext *avctx, ID3D11Texture2D **desktop_texture, int need_frame)
+ {
+     DXGI_OUTDUPL_FRAME_INFO frame_info;
+@@ -710,6 +734,8 @@ static int next_frame_internal(AVFilterContext *avctx, ID3D11Texture2D **desktop
+         ret = update_mouse_pointer(avctx, &frame_info);
+         if (ret < 0)
+             goto error;
++    } else {
++        detect_painted_pointer(avctx, &frame_info);
+     }
+ 
+     if (!frame_info.LastPresentTime.QuadPart || !frame_info.AccumulatedFrames) {
+diff --git a/libavfilter/vsrc_gfxcapture_winrt.cpp b/libavfilter/vsrc_gfxcapture_winrt.cpp
+index 46e8c38..b9b5de2 100644
+--- a/libavfilter/vsrc_gfxcapture_winrt.cpp
++++ b/libavfilter/vsrc_gfxcapture_winrt.cpp
+@@ -362,9 +362,13 @@ static int wgc_setup_gfxcapture_session(AVFilterContext *avctx)
+     if (SUCCEEDED(wgctx->capture_session.As(&session2))) {
+         if (FAILED(session2->put_IsCursorCaptureEnabled(cctx->capture_cursor))) {
+             av_log(avctx, AV_LOG_WARNING, "Failed setting cursor capture mode\n");
++            if (!cctx->capture_cursor)
++                return AVERROR(ENOSYS); // the pointer would be in the picture although nobody wants it
+         }
+     } else {
+         av_log(avctx, AV_LOG_WARNING, "Cursor capture unavailable\n");
++        if (!cctx->capture_cursor)
++            return AVERROR(ENOSYS);
+     }
+ 
+     if (SUCCEEDED(wgctx->capture_session.As(&session3))) {
