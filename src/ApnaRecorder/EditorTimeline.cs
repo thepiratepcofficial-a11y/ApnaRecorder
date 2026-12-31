@@ -49,6 +49,8 @@ public sealed class TimelineView : Control
     /// <summary>Everything that is selected; <see cref="Selected"/> is the one whose settings are shown.</summary>
     public IReadOnlyCollection<Guid> SelectedIds => _ids;
     public event Action? Zoomed;
+    /// <summary>The button between two clips was clicked.</summary>
+    public event Action<int>? JoinClicked;
     /// <summary>Right mouse button.</summary>
     public event Action<Point>? MenuWanted;
     /// <summary>While an end is dragged: show this moment of the changed edit.</summary>
@@ -142,7 +144,7 @@ public sealed class TimelineView : Control
         var over = Lanes(_shown.Overlays);
         var sound = Lanes(_shown.Sounds);
         int overLanes = over.Count == 0 ? 0 : over.Max() + 1, soundLanes = sound.Count == 0 ? 0 : sound.Max() + 1;
-        _videoHeight = S(52);
+        _videoHeight = S(60);
         int lane = S(25), gap = S(3);
         _wanted = RulerHeight + (overLanes + soundLanes) * (lane + gap) + _videoHeight + S(26) + (scroll ? _scroll.Height : 0);
         int free = Height - RulerHeight - _videoHeight - S(22) - (scroll ? _scroll.Height : 0);
@@ -264,27 +266,28 @@ public sealed class TimelineView : Control
 
     // -------------------------------------------------------------- mouse
 
+    /// <summary>Shorter side of the two clips in pixels: that much room there is for the button between them.</summary>
+    private double JoinRoom(int i) => Math.Min(_shown.Clips[i - 1].Length, _shown.Clips[i].Length) * _perSecond;
+    private bool JoinShown(int i) => JoinRoom(i) > S(16);
+    private bool JoinNamed(int i) => JoinRoom(i) > S(130);
+
+    /// <summary>The button between two clips: "+ Transition", or picture, name and duration of the transition that is there.</summary>
     private RectangleF JoinArea(int index)
     {
-        float middle = (X(_shown.StartOf(index)) + X(_shown.EndOf(index - 1))) / 2, size = S(20);
-        return new RectangleF(middle - size / 2, _videoTop + (_videoHeight - size) / 2f, size, size);
+        float middle = (X(_shown.StartOf(index)) + X(_shown.EndOf(index - 1))) / 2;
+        bool has = _shown.Clips[index].Transition != Transition.None, named = JoinNamed(index);
+        float w = named ? S(has ? 118 : 98) : S(has ? 36 : 28), h = S(has ? 32 : 28);
+        return new RectangleF(middle - w / 2, _videoTop + (_videoHeight - h) / 2f, w, h);
     }
 
-    /// <summary>The sign between two clips under this point, 0 = none. It is hidden while the clips are too narrow for it.</summary>
     private int JoinAt(Point p)
     {
-        for (int i = 1; i < _shown.Clips.Count; i++) if (JoinShown(i) && JoinArea(i).Contains(p)) return i;
+        for (int i = 1; i < _shown.Clips.Count; i++) if (JoinShown(i) && RectangleF.Inflate(JoinArea(i), S(2), S(3)).Contains(p)) return i;
         return 0;
     }
 
-    private bool JoinShown(int i) => Math.Min(_shown.Clips[i - 1].Length, _shown.Clips[i].Length) * _perSecond > S(26);
-
-    /// <summary>The place between two clips that is nearest to the mouse, 0 = there is none close enough.</summary>
-    public int NearestJoin(int x)
-    {
-        int best = Enumerable.Range(1, Math.Max(0, _state.Clips.Count - 1)).OrderBy(i => Math.Abs(X(_state.StartOf(i)) - x)).FirstOrDefault();
-        return best > 0 && Math.Abs(X(_state.StartOf(best)) - x) < S(60) ? best : 0;
-    }
+    /// <summary>The place between two clips that is nearest to the mouse, 0 = there is only one clip.</summary>
+    public int NearestJoin(int x) => Enumerable.Range(1, Math.Max(0, _state.Clips.Count - 1)).OrderBy(i => Math.Abs(X(_state.StartOf(i) + _state.OverlapAt(i) / 2) - x)).FirstOrDefault();
 
     /// <summary>Where a video would be inserted: borders of clips and the red line attract.</summary>
     public (double Time, bool Splits) InsertPlace(int x)
@@ -305,7 +308,13 @@ public sealed class TimelineView : Control
 
     public void HintInsert(int x) { var (t, splits) = InsertPlace(x); SetHint((t, t, splits ? "Split and insert here" : "Insert here", true), 0); }
     public void HintItem(int x, double length, string text) { double t = TimeAt(x); SetHint((t, t + length, text, false), 0); }
-    public void HintJoin(int x) => SetHint(null, NearestJoin(x));
+    /// <summary>A transition is dragged here. With one clip only, the clip will be cut at this place.</summary>
+    public void HintJoin(int x)
+    {
+        int join = NearestJoin(x);
+        double t = TimeAt(x);
+        SetHint(join > 0 ? null : (t, t, "Cut here and add the transition", true), join);
+    }
     public void ClearHint() => SetHint(null, 0);
 
     private void SetHint((double, double, string, bool)? hint, int join)
@@ -356,6 +365,7 @@ public sealed class TimelineView : Control
         {
             Select(new Pick(PickKind.Join, join));
             GoTo(_state.StartOf(join) + _state.OverlapAt(join) / 2);
+            JoinClicked?.Invoke(join);
             return;
         }
         var box = At(e.Location, out _drag);
@@ -606,8 +616,13 @@ public sealed class TimelineView : Control
                 // Behind the sign of a transition nothing could be read.
                 var free = RectangleF.Inflate(area, -S(9), -1);
                 float over = b.Pick.Kind == PickKind.Clip ? (float)(_shown.OverlapAt(b.Pick.Index) * _perSecond) : 0;
-                if (over == 0 && b.Pick.Kind == PickKind.Clip && b.Pick.Index > 0 && JoinShown(b.Pick.Index)) over = S(6); // behind the round sign
                 if (over > 0) free = RectangleF.FromLTRB(Math.Min(free.Right, free.Left + over), free.Top, free.Right, free.Bottom);
+                if (b.Pick.Kind == PickKind.Clip) // not below the buttons between the clips
+                {
+                    int n = b.Pick.Index;
+                    if (n > 0 && JoinShown(n)) free = RectangleF.FromLTRB(Math.Min(free.Right, Math.Max(free.Left, JoinArea(n).Right + S(4))), free.Top, free.Right, free.Bottom);
+                    if (n + 1 < _shown.Clips.Count && JoinShown(n + 1)) free = RectangleF.FromLTRB(free.Left, free.Top, Math.Max(free.Left, Math.Min(free.Right, JoinArea(n + 1).Left - S(2))), free.Bottom);
+                }
                 TextRenderer.DrawText(g, text, b.Pick.Kind == PickKind.Clip ? bold : small, Rectangle.Round(free), Color.White,
                     TextFormatFlags.EndEllipsis | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
             }
@@ -622,18 +637,32 @@ public sealed class TimelineView : Control
             }
         for (int i = 1; i < _shown.Clips.Count; i++)
         {
-            bool target = _hintJoin == i, chosen = Selected.Kind == PickKind.Join && Selected.Index == i;
+            bool target = _hintJoin == i, chosen = Selected.Kind == PickKind.Join && Selected.Index == i, named = JoinNamed(i);
             if (!target && !JoinShown(i)) continue;
             var area = JoinArea(i);
-            if (target) area.Inflate(S(5), S(5));
-            using var back = new SolidBrush(target ? Color.Gold : _shown.OverlapAt(i) > 0 ? Color.FromArgb(40, 130, 220) : Color.FromArgb(235, 58, 58, 68));
-            using var edge = new Pen(chosen || target ? Color.White : Color.FromArgb(170, 170, 180), chosen || target ? 2.5f : 1.2f);
-            using var sign = new SolidBrush(target ? Color.Black : Color.White);
-            g.FillEllipse(back, area);
-            g.DrawEllipse(edge, area);
-            float cx = area.X + area.Width / 2, cy = area.Y + area.Height / 2, q = area.Width * 0.27f;
-            g.FillPolygon(sign, new[] { new PointF(cx - q, cy - q), new PointF(cx, cy), new PointF(cx - q, cy + q) });
-            g.FillPolygon(sign, new[] { new PointF(cx + q, cy - q), new PointF(cx, cy), new PointF(cx + q, cy + q) });
+            var kind = _shown.Clips[i].Transition;
+            using var shape = Round(target ? RectangleF.Inflate(area, S(5), S(5)) : area, target ? S(12) : S(8));
+            using var back = new SolidBrush(target ? Color.Gold : kind != Transition.None ? Color.FromArgb(250, 28, 60, 105) : Color.FromArgb(245, 40, 130, 220));
+            using var edge = new Pen(chosen || target ? Color.White : Color.FromArgb(200, 225, 255), chosen || target ? 3 : 1.3f);
+            g.FillPath(back, shape);
+            g.DrawPath(edge, shape);
+            var ink = target ? Color.Black : Color.White;
+            var centred = TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding;
+            if (kind == Transition.None)
+            {
+                float cx = named ? area.X + S(14) : area.X + area.Width / 2, cy = area.Y + area.Height / 2, q = S(6);
+                using (var plus = new Pen(ink, S(3))) { g.DrawLine(plus, cx - q, cy, cx + q, cy); g.DrawLine(plus, cx, cy - q, cx, cy + q); }
+                if (named) TextRenderer.DrawText(g, "Transition", bold, Rectangle.Round(new RectangleF(area.X + S(22), area.Y, area.Width - S(24), area.Height)), ink, centred);
+            }
+            else
+            {
+                LibraryItem.PaintTransition(g, new RectangleF(area.X + S(4), area.Y + S(5), S(28), area.Height - S(10)), kind);
+                if (!named) continue;
+                var line = Rectangle.Round(new RectangleF(area.X + S(34), area.Y + S(2), area.Width - S(36), area.Height / 2 - S(1)));
+                TextRenderer.DrawText(g, LibraryPanel.NameOf(kind), bold, line, ink, centred | TextFormatFlags.EndEllipsis);
+                line.Offset(0, line.Height);
+                TextRenderer.DrawText(g, $"{_shown.OverlapAt(i):0.0} s", small, line, ink, centred);
+            }
         }
         if (_dropAt >= 0)
         {
@@ -692,7 +721,7 @@ public sealed class TimelineView : Control
             };
         }
         var s = _shown.Sounds.First(x => x.Id == pick.Id);
-        return (s.Kind switch { SoundKind.Music => "Music  ", SoundKind.Voice => "Voice  ", _ => "Sound  " } + Path.GetFileNameWithoutExtension(s.File),
+        return (s.Kind switch { SoundKind.Music => "Music  ", SoundKind.Voice => "Voice  ", SoundKind.Extra => "Audio  ", _ => "Sound  " } + Path.GetFileNameWithoutExtension(s.File),
             s.Kind == SoundKind.Music ? Color.FromArgb(30, 120, 80) : Color.FromArgb(70, 125, 50));
     }
 
