@@ -57,6 +57,7 @@ $kind = if ($Test) { "Store-TEST" } else { "Store" }
 $stage = Join-Path $Out "files-$kind"
 if (Test-Path $stage) { Remove-Item $stage -Recurse -Force }
 New-Item $stage -ItemType Directory | Out-Null
+if (-not (Test-Path store/Assets)) { python -m pip install --quiet pillow; python scripts/make-store-logos.py }
 Copy-Item store/Assets $stage -Recurse
 
 $manifest = Get-Content store/AppxManifest.xml -Raw
