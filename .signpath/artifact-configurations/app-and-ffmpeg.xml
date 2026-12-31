@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SignPath artifact configuration "app-and-ffmpeg": also ffmpeg.exe. Only for the case that SignPath has agreed to it, see docs/CODE-SIGNING.md. -->
+<artifact-configuration xmlns="http://signpath.io/artifact-configuration/v1">
+  <parameters>
+    <parameter name="version" required="true" />
+  </parameters>
+  <zip-file>
+    <pe-file path="ApnaRecorder.exe" product-name="ApnaRecorder" product-version="${version}">
+      <authenticode-sign />
+    </pe-file>
+    <!-- Made by Inno Setup while our installer is built -->
+    <pe-file path="uninstaller.exe">
+      <authenticode-sign />
+    </pe-file>
+    <!-- Built from source with our patches by scripts/build-ffmpeg-min.sh in the same workflow -->
+    <pe-file path="ffmpeg.exe">
+      <authenticode-sign />
+    </pe-file>
+  </zip-file>
+</artifact-configuration>
