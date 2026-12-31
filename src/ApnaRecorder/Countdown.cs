@@ -1,23 +1,25 @@
+using System.Diagnostics;
 using System.Drawing.Drawing2D;
 using System.Runtime.InteropServices;
 
 namespace ApnaRecorder;
 
 /// <summary>
-/// "3 - 2 - 1" in the middle of the screen before a recording begins. Mouse clicks go through it and it
-/// never takes the keyboard, so the program that is going to be recorded can already be prepared.
+/// "3 - 2 - 1" in the middle of the screen before a recording begins, and "Preparing..." when something takes a moment. Mouse clicks go
+/// through it and it never takes the keyboard, so the program that is going to be recorded can already be prepared.
 /// The window is gone before the capture starts, so it is never in the video.
 /// </summary>
 public sealed class Countdown : LayeredSurface
 {
-    private readonly int _seconds;
-    private readonly DateTime _started = DateTime.UtcNow;
     private readonly System.Windows.Forms.Timer _timer = new() { Interval = 30 };
-    private readonly TaskCompletionSource<bool> _done = new();
+    private readonly TaskCompletionSource<bool> _cancelled = new();
+    private readonly Stopwatch _clock = new();
+    private string? _text;
+    private int _seconds;
+    private bool _shown;
 
-    private Countdown(int seconds, Rectangle area)
+    public Countdown(Rectangle area)
     {
-        _seconds = seconds;
         int box = Math.Clamp(Math.Min(area.Width, area.Height) / 4, 140, 420);
         Size = new Size(box, box);
         Location = new Point(area.X + (area.Width - box) / 2, area.Y + (area.Height - box) / 2);
@@ -25,22 +27,48 @@ public sealed class Countdown : LayeredSurface
         _timer.Tick += (_, _) => Step();
     }
 
-    /// <summary>Runs one countdown. True = finished, false = <see cref="Cancel"/> was called.</summary>
-    /// <param name="opened">Gets the window, so it can be cancelled.</param>
-    public static async Task<bool> RunAsync(int seconds, Rectangle area, Action<Countdown> opened)
+    /// <summary>Counts down. Throws <see cref="OperationCanceledException"/> after <see cref="Cancel"/>.</summary>
+    public async Task CountAsync(int seconds)
     {
-        using var window = new Countdown(seconds, area);
-        opened(window);
-        window.Step();
-        SetWindowPos(window.Handle, new IntPtr(-1), window.Left, window.Top, window.Width, window.Height, 0x10 | 0x40); // above all, no focus, show
-        window._timer.Start();
-        bool finished = await window._done.Task;
-        window._timer.Stop();
-        SetWindowPos(window.Handle, IntPtr.Zero, 0, 0, 0, 0, 0x1 | 0x2 | 0x10 | 0x80); // hide
-        return finished;
+        (_text, _seconds) = (null, seconds);
+        Open();
+        await Until(Task.Delay(TimeSpan.FromSeconds(seconds)));
     }
 
-    public void Cancel() => _done.TrySetResult(false);
+    /// <summary>Waits for something. Only when it takes longer than a moment the text appears.</summary>
+    public async Task WaitAsync(Task work, string text)
+    {
+        await Until(Task.WhenAny(work, Task.Delay(_shown ? 0 : 200)));
+        if (work.IsCompleted) return;
+        _text = text;
+        Open();
+        await Until(Task.WhenAny(work)); // its problems are handled by the caller
+    }
+
+    private async Task Until(Task work)
+    {
+        if (await Task.WhenAny(work, _cancelled.Task) == _cancelled.Task) throw new OperationCanceledException();
+    }
+
+    private void Open()
+    {
+        _clock.Restart();
+        Step();
+        if (_shown) return;
+        _shown = true;
+        SetWindowPos(Handle, new IntPtr(-1), Left, Top, Width, Height, 0x10 | 0x40); // above all, no focus, show
+        _timer.Start();
+    }
+
+    /// <summary>Takes it off the screen.</summary>
+    public void Remove()
+    {
+        _timer.Stop();
+        if (_shown) SetWindowPos(Handle, IntPtr.Zero, 0, 0, 0, 0, 0x1 | 0x2 | 0x10 | 0x80); // hide
+        _shown = false;
+    }
+
+    public void Cancel() => _cancelled.TrySetResult(true);
 
     protected override CreateParams CreateParams
     {
@@ -56,15 +84,15 @@ public sealed class Countdown : LayeredSurface
 
     private void Step()
     {
-        double passed = (DateTime.UtcNow - _started).TotalSeconds;
-        if (passed >= _seconds) { _done.TrySetResult(true); return; }
-        using (var g = Graphics.FromImage(Surface)) Draw(g, Width, _seconds, passed);
+        double passed = _clock.Elapsed.TotalSeconds;
+        if (_text == null && passed >= _seconds) return;
+        using (var g = Graphics.FromImage(Surface)) Draw(g, Width, _seconds, passed, _text);
         PresentAll();
     }
 
-    public static void Draw(Graphics g, int box, int seconds, double passed)
+    /// <param name="text">Null = the number, otherwise this text with a running ring.</param>
+    public static void Draw(Graphics g, int box, int seconds, double passed, string? text = null)
     {
-        int number = seconds - (int)passed;
         double part = passed - (int)passed;
         g.Clear(Color.Transparent);
         g.SmoothingMode = SmoothingMode.AntiAlias;
@@ -73,12 +101,13 @@ public sealed class Countdown : LayeredSurface
         using (var back = new SolidBrush(Color.FromArgb(205, 20, 24, 32))) g.FillEllipse(back, round);
         using (var ring = new Pen(Color.FromArgb(90, 255, 255, 255), line)) g.DrawEllipse(ring, round);
         using (var ring = new Pen(Color.FromArgb(255, 239, 68, 68), line) { StartCap = LineCap.Round, EndCap = LineCap.Round })
-            g.DrawArc(ring, round, -90, (float)(360 * (1 - part)));
+            g.DrawArc(ring, round, text == null ? -90 : (float)(360 * part - 90), text == null ? (float)(360 * (1 - part)) : 80);
         // As a shape, not as text: ClearType text has dirty edges on a transparent window.
         using var path = new GraphicsPath();
         using var family = new FontFamily("Segoe UI");
         using var centre = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center };
-        path.AddString(number.ToString(), family, (int)FontStyle.Bold, box * 0.46f, new RectangleF(0, -box * 0.05f, box, box), centre);
+        if (text == null) path.AddString((seconds - (int)passed).ToString(), family, (int)FontStyle.Bold, box * 0.46f, new RectangleF(0, -box * 0.05f, box, box), centre);
+        else path.AddString(text, family, (int)FontStyle.Bold, box * 0.11f, new RectangleF(0, -box * 0.04f, box, box), centre);
         path.AddString("Esc = cancel", family, (int)FontStyle.Regular, box * 0.075f, new RectangleF(0, box * 0.7f, box, box * 0.14f), centre);
         g.FillPath(Brushes.White, path);
     }
