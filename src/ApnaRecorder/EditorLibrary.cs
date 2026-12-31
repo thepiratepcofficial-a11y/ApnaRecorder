@@ -2,7 +2,7 @@ using System.Drawing.Drawing2D;
 
 namespace ApnaRecorder;
 
-public enum LibraryKind { Overlay, Transition, Template, Video, Picture, VideoOnTop, Music, Voice }
+public enum LibraryKind { Overlay, Transition, Template, Video, Picture, VideoOnTop, Music, Voice, Sound }
 
 /// <summary>One thing in the library that can be clicked or dragged.</summary>
 public sealed record LibraryItem(LibraryKind Kind, string Name, string Tip)
@@ -171,6 +171,14 @@ public sealed record LibraryItem(LibraryKind Kind, string Name, string Tip)
                 g.FillEllipse(warm, c + h * 0.12f, y + h * 0.88f - r, r * 1.2f, r);
                 g.DrawLines(pen, new[] { new PointF(c - h * 0.42f + r * 1.15f, y + h - r / 2), new PointF(c - h * 0.42f + r * 1.15f, y + h * 0.12f), new PointF(c + h * 0.12f + r * 1.15f, y), new PointF(c + h * 0.12f + r * 1.15f, y + h * 0.88f - r / 2) });
                 break;
+            case LibraryKind.Sound: // sound wave
+                for (int i = 0; i < 9; i++)
+                {
+                    float high = h * new[] { 0.2f, 0.5f, 0.9f, 0.6f, 1f, 0.45f, 0.75f, 0.35f, 0.15f }[i], at = area.X + area.Width / 2 + (i - 4) * h * 0.16f;
+                    using var bar = new Pen(i % 2 == 0 ? Color.FromArgb(230, 150, 70) : Color.White, h * 0.08f) { StartCap = LineCap.Round, EndCap = LineCap.Round };
+                    g.DrawLine(bar, at, y + h / 2 - high / 2, at, y + h / 2 + high / 2);
+                }
+                break;
             case LibraryKind.Voice:
                 float m = area.X + area.Width / 2;
                 using (var capsule = new Pen(Color.FromArgb(230, 90, 80), h * 0.3f) { StartCap = LineCap.Round, EndCap = LineCap.Round }) g.DrawLine(capsule, m, y + h * 0.17f, m, y + h * 0.42f);
@@ -278,7 +286,7 @@ public sealed class LibraryTile : Control
 public sealed class LibraryPanel : Panel
 {
     private readonly ToolTip _tips;
-    private readonly Label _hint = new() { Dock = DockStyle.Bottom, Height = 52, ForeColor = EditorUi.Dim, Font = new Font("Segoe UI", 8.5f), Padding = new Padding(6, 4, 4, 2) };
+    private readonly Label _hint = new() { Dock = DockStyle.Bottom, Height = 58, ForeColor = EditorUi.Dim, Font = new Font("Segoe UI", 8.5f), Padding = new Padding(6, 4, 4, 2) };
     private readonly FlowLayoutPanel _tabs = new() { Dock = DockStyle.Top, AutoSize = true, Padding = new Padding(3, 4, 0, 2) };
     private readonly List<(Button Button, FlowLayoutPanel Page, string Hint)> _pages = new();
 
@@ -300,6 +308,7 @@ public sealed class LibraryPanel : Panel
             new(LibraryKind.Picture, "Picture / logo", "PNG or JPG, for example your logo"),
             new(LibraryKind.Overlay, "Blur area", "Hides a part of the picture: password, face, phone number") { Overlay = EditorTemplates.BlurredArea },
             new(LibraryKind.Music, "Music", "Background music; it gets quieter while somebody speaks"),
+            new(LibraryKind.Sound, "Audio file", "Any sound (MP3, WAV, M4A) at the place you choose. To exchange the sound of a video: select the clip, then Sound > Replace audio."),
             new(LibraryKind.Voice, "Voiceover", "Plays the video and records your voice")
         });
         AddPage("Text", place, EditorTemplates.Texts().Select(t => new LibraryItem(LibraryKind.Overlay, t.Name, t.Tip) { Overlay = t.Item }));
@@ -308,7 +317,7 @@ public sealed class LibraryPanel : Panel
             ShapeKind.Arrow, ShapeKind.Pointer, ShapeKind.Box, ShapeKind.Circle, ShapeKind.Highlight, ShapeKind.Line, ShapeKind.Bar, ShapeKind.Bubble, ShapeKind.Check,
             ShapeKind.Cross, ShapeKind.Question, ShapeKind.Warning, ShapeKind.Star, ShapeKind.Heart, ShapeKind.Bell, ShapeKind.Play
         }.Select(s => new LibraryItem(LibraryKind.Overlay, EditorTemplates.NameOf(s), $"{EditorTemplates.NameOf(s)}: colour and size can be changed on the right") { Overlay = EditorTemplates.Sticker(s) }));
-        AddPage("Transitions", "Drag it onto the place where two clips meet, or select that place and click.", Transitions.Skip(1));
+        AddPage("Transitions", "Click: goes between the two clips nearest to the red line. Only one clip: it is cut at the red line.", Transitions.Skip(1));
         AddPage("Templates", "One click adds several parts together. Then select a part and change its text on the right.",
             EditorTemplates.All.Select(t => new LibraryItem(LibraryKind.Template, t.Name, t.Tip) { Template = t }));
         Open(0);
@@ -359,6 +368,13 @@ public sealed class LibraryPanel : Panel
     }
 
     public const int TransitionPage = 3;
+    public static string NameOf(Transition kind) => Transitions.First(t => t.Transition == kind).Name;
+
+    /// <summary>Gold frame around the transition of the selected place. Null = none is selected.</summary>
+    public void MarkTransition(Transition? kind)
+    {
+        foreach (LibraryTile t in _pages[TransitionPage].Page.Controls) t.Chosen = kind != null && t.Item.Transition == kind;
+    }
 
     /// <summary>Esc: stop dragging. False when nothing was being dragged.</summary>
     public bool CancelDrag()
