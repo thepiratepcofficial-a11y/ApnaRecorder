@@ -232,13 +232,13 @@ jobs:
       - name: Upload installer artifact (small download for users)
         uses: actions/upload-artifact@v4
         with:
-          name: ApnaRecorder-Setup
+          name: ApnaRecorder-Setup-v${{ env.VERSION }}
           path: installer/Output/${{ env.SETUP }}
 
       - name: Upload portable artifact
         uses: actions/upload-artifact@v4
         with:
-          name: ApnaRecorder-windows-x64
+          name: ApnaRecorder-windows-x64-v${{ env.VERSION }}
           path: ApnaRecorder-windows-x64.zip
 
       - name: Publish GitHub Release (only on version tags like v0.1.0)
