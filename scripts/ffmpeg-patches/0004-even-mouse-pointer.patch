@@ -1,0 +1,609 @@
+New filter apnapointer: constant frame rate and an evenly moving mouse pointer.
+
+Screen capture paints the pointer where it was when the picture arrived, up to half a picture late and never equally
+late. This filter paints it where it was at the exact time of each picture, in every shape, colour and size.
+
+diff --git a/configure b/configure
+index f5e1fbb..72da174 100755
+--- a/configure
++++ b/configure
+@@ -3558,6 +3558,8 @@ overlay_cuda_filter_deps_any="cuda_nvcc cuda_llvm"
+ pad_cuda_filter_deps="ffnvcodec"
+ pad_cuda_filter_deps_any="cuda_nvcc cuda_llvm"
+ 
++apnapointer_filter_deps="user32 threads"
++apnapointer_filter_extralibs="-lgdi32"
+ ddagrab_filter_deps="d3d11va IDXGIOutput1 DXGI_OUTDUPL_FRAME_INFO"
+ gfxcapture_filter_deps="cxx17 threads d3d11va IGraphicsCaptureItemInterop __x_ABI_CWindows_CGraphics_CCapture_CIGraphicsCaptureSession3 user32"
+ gfxcapture_filter_extralibs="-lstdc++"
+diff --git a/libavfilter/Makefile b/libavfilter/Makefile
+index e00652e..0ab8e3a 100644
+--- a/libavfilter/Makefile
++++ b/libavfilter/Makefile
+@@ -92,6 +92,7 @@ OBJS-$(CONFIG_AREALTIME_FILTER)              += f_realtime.o
+ OBJS-$(CONFIG_ARESAMPLE_FILTER)              += af_aresample.o
+ OBJS-$(CONFIG_AREVERSE_FILTER)               += f_reverse.o
+ OBJS-$(CONFIG_ARLS_FILTER)                   += af_arls.o
++OBJS-$(CONFIG_APNAPOINTER_FILTER)             += vf_apnapointer.o
+ OBJS-$(CONFIG_ARNNDN_FILTER)                 += af_arnndn.o
+ OBJS-$(CONFIG_ASDR_FILTER)                   += af_asdr.o
+ OBJS-$(CONFIG_ASEGMENT_FILTER)               += f_segment.o
+diff --git a/libavfilter/allfilters.c b/libavfilter/allfilters.c
+index 931ac84..d2165e6 100644
+--- a/libavfilter/allfilters.c
++++ b/libavfilter/allfilters.c
+@@ -178,6 +178,7 @@ extern const FFFilter ff_asrc_sine;
+ extern const FFFilter ff_asink_anullsink;
+ 
+ extern const FFFilter ff_vf_addroi;
++extern const FFFilter ff_vf_apnapointer;
+ extern const FFFilter ff_vf_alphaextract;
+ extern const FFFilter ff_vf_alphamerge;
+ extern const FFFilter ff_vf_amplify;
+diff --git a/libavfilter/vf_apnapointer.c b/libavfilter/vf_apnapointer.c
+new file mode 100644
+index 0000000..430621f
+--- /dev/null
++++ b/libavfilter/vf_apnapointer.c
+@@ -0,0 +1,561 @@
++/*
++ * ApnaRecorder: mouse pointer for screen recordings.
++ *
++ * This file is part of FFmpeg.
++ *
++ * FFmpeg is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 2.1 of the License, or (at your option) any later version.
++ *
++ * FFmpeg is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Lesser General Public License for more details.
++ *
++ * You should have received a copy of the GNU Lesser General Public
++ * License along with FFmpeg; if not, write to the Free Software
++ * Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA
++ */
++
++/**
++ * @file
++ * Screen capture delivers pictures a little early or late, but the video shows them
++ * at equal distances. A pointer painted by the capture therefore moves unevenly.
++ * This filter makes the frame rate constant and paints the pointer itself, at the
++ * place where it was at the exact time of every picture. The place is read 250
++ * times a second by an own thread. Repeated pictures get a new pointer place too.
++ */
++
++#include <math.h>
++#include <stdatomic.h>
++#include <windows.h>
++
++#include "libavutil/avassert.h"
++#include "libavutil/file_open.h"
++#include "libavutil/imgutils.h"
++#include "libavutil/mem.h"
++#include "libavutil/opt.h"
++#include "libavutil/pixdesc.h"
++#include "libavutil/thread.h"
++#include "libavutil/time.h"
++
++#include "avfilter.h"
++#include "filters.h"
++#include "formats.h"
++#include "video.h"
++
++#define SAMPLES 4096          // about 16 seconds
++#define SAMPLE_US 4000
++#define MAX_SIZE 512
++
++typedef struct Sample {
++    int64_t time;
++    double x, y;              // on the screen, or inside the window
++    double width, height;     // of the window
++    HCURSOR shape;
++    int visible;
++} Sample;
++
++typedef struct Picture {
++    int w, h, hot_x, hot_y;
++    uint8_t *bgra;            // premultiplied; "inverted" pixels in the mask
++    uint8_t *invert;
++    int16_t *yuva;            // per pixel: Y, U, V parts and alpha, for the matrix below
++    enum AVColorSpace matrix;
++} Picture;
++
++typedef struct PointerContext {
++    const AVClass *class;
++    char *image;
++    int image_w, image_h, hot_x, hot_y;
++    int left, top;
++    double scale_x, scale_y;
++    int64_t window;
++    int stretch;
++    int size;
++    AVRational rate;
++
++    pthread_t thread;
++    pthread_mutex_t lock;
++    int thread_started, lock_ready;
++    atomic_int stop;
++    Sample *samples;
++    int64_t sample_count;
++
++    Picture picture;
++    HCURSOR shape;
++
++    AVFrame *last;            // last picture without pointer
++    int64_t next;
++    int64_t clock_offset;     // clock minus picture time
++    int64_t frames, repeated, dropped;
++    double late_max, late_sum, late_square;
++    int64_t late_count;
++} PointerContext;
++
++static void take_sample(PointerContext *s)
++{
++    CURSORINFO info = { .cbSize = sizeof(info) };
++    Sample now = { 0 }, *before;
++
++    pthread_mutex_lock(&s->lock);
++    before = s->sample_count ? &s->samples[(s->sample_count - 1) % SAMPLES] : NULL;
++    if (before)
++        now = *before;
++    pthread_mutex_unlock(&s->lock);
++
++    // Fails while Windows shows the lock screen or an administrator prompt: keep the last place.
++    if (GetCursorInfo(&info)) {
++        POINT origin = { s->left, s->top };
++        now.width = now.height = 0;
++        if (s->window) {
++            HWND window = (HWND)(intptr_t)s->window;
++            RECT client;
++            POINT zero = { 0, 0 };
++            if (GetClientRect(window, &client) && ClientToScreen(window, &zero) && !IsIconic(window)) {
++                origin     = zero;
++                now.width  = client.right;
++                now.height = client.bottom;
++            }
++        }
++        now.x = info.ptScreenPos.x - origin.x;
++        now.y = info.ptScreenPos.y - origin.y;
++        now.visible = (info.flags & CURSOR_SHOWING) != 0;
++        if (info.hCursor)
++            now.shape = info.hCursor;
++        else if (!now.shape)
++            now.shape = LoadCursor(NULL, IDC_ARROW);
++    }
++    now.time = av_gettime_relative();
++
++    pthread_mutex_lock(&s->lock);
++    s->samples[s->sample_count++ % SAMPLES] = now;
++    pthread_mutex_unlock(&s->lock);
++}
++
++static void *sample_thread(void *arg)
++{
++    PointerContext *s = arg;
++    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
++    while (!atomic_load(&s->stop)) {
++        take_sample(s);
++        av_usleep(SAMPLE_US);
++    }
++    return NULL;
++}
++
++/** Place of the pointer at this time, between two samples. */
++static Sample sample_at(PointerContext *s, int64_t time)
++{
++    Sample a, b;
++    int64_t low, high;
++
++    pthread_mutex_lock(&s->lock);
++    high = s->sample_count - 1;
++    low  = FFMAX(0, s->sample_count - SAMPLES + 1);
++    while (low < high) { // last sample that is not later than time
++        int64_t middle = (low + high + 1) / 2;
++        if (s->samples[middle % SAMPLES].time <= time)
++            low = middle;
++        else
++            high = middle - 1;
++    }
++    a = s->samples[low % SAMPLES];
++    b = low + 1 < s->sample_count ? s->samples[(low + 1) % SAMPLES] : a;
++    pthread_mutex_unlock(&s->lock);
++
++    if (time > a.time && b.time > a.time) {
++        double part = av_clipd((time - a.time) / (double)(b.time - a.time), 0, 1);
++        a.x += (b.x - a.x) * part;
++        a.y += (b.y - a.y) * part;
++    }
++    return a;
++}
++
++static void free_picture(Picture *p)
++{
++    av_freep(&p->bgra);
++    av_freep(&p->invert);
++    av_freep(&p->yuva);
++    memset(p, 0, sizeof(*p));
++}
++
++static int alloc_picture(Picture *p, int w, int h)
++{
++    free_picture(p);
++    p->w      = w;
++    p->h      = h;
++    p->bgra   = av_malloc_array(w * h, 4);
++    p->invert = av_calloc(w * h, 1);
++    p->yuva   = av_malloc_array(w * h, 4 * sizeof(*p->yuva));
++    p->matrix = AVCOL_SPC_NB;
++    return p->bgra && p->invert && p->yuva ? 0 : AVERROR(ENOMEM);
++}
++
++static int load_image(AVFilterContext *ctx)
++{
++    PointerContext *s = ctx->priv;
++    Picture *p = &s->picture;
++    size_t bytes = s->image_w * (size_t)s->image_h * 4;
++    FILE *file;
++    int ret;
++
++    if (s->image_w <= 0 || s->image_h <= 0) {
++        av_log(ctx, AV_LOG_ERROR, "w and h of the image are missing\n");
++        return AVERROR(EINVAL);
++    }
++    if ((ret = alloc_picture(p, s->image_w, s->image_h)) < 0)
++        return ret;
++    p->hot_x = s->hot_x;
++    p->hot_y = s->hot_y;
++    file = avpriv_fopen_utf8(s->image, "rb");
++    if (!file) {
++        av_log(ctx, AV_LOG_ERROR, "Cannot open %s\n", s->image);
++        return AVERROR(ENOENT);
++    }
++    ret = fread(p->bgra, 1, bytes, file) == bytes ? 0 : AVERROR_INVALIDDATA;
++    fclose(file);
++    for (size_t i = 0; i < bytes; i += 4)
++        for (int c = 0; c < 3; c++)
++            p->bgra[i + c] = (p->bgra[i + c] * p->bgra[i + 3] + 127) / 255;
++    return ret;
++}
++
++/** Copies the pointer that Windows shows. On any problem the last one stays. */
++static void load_shape(PointerContext *s, HCURSOR shape)
++{
++    ICONINFO info;
++    BITMAP bitmap = { 0 };
++    BITMAPINFO header = { .bmiHeader = { .biSize = sizeof(BITMAPINFOHEADER), .biPlanes = 1, .biBitCount = 32 } };
++    HDC dc;
++    HBITMAP dib[2] = { 0 };
++    HGDIOBJ old;
++    uint8_t *bits[2] = { 0 };
++    HCURSOR better;
++    Picture made = { 0 };
++    int w, h, size = s->size;
++
++    if (!GetIconInfo(shape, &info))
++        return;
++    GetObject(info.hbmColor ? info.hbmColor : info.hbmMask, sizeof(bitmap), &bitmap);
++    w = bitmap.bmWidth;
++    h = info.hbmColor ? bitmap.bmHeight : bitmap.bmHeight / 2;
++    if (info.hbmColor)
++        DeleteObject(info.hbmColor);
++    DeleteObject(info.hbmMask);
++    if (w <= 0 || h <= 0)
++        return;
++    if (w > size * 2) // a brush of a drawing program, larger than any normal pointer
++        size = lrint(w * s->scale_x);
++    size = av_clip(size, 8, MAX_SIZE);
++
++    dc = CreateCompatibleDC(NULL);
++    header.bmiHeader.biWidth  = size;
++    header.bmiHeader.biHeight = -size;
++    better = CopyImage(shape, IMAGE_CURSOR, size, size, LR_COPYFROMRESOURCE);
++    for (int i = 0; i < 2 && dc; i++) {
++        dib[i] = CreateDIBSection(dc, &header, DIB_RGB_COLORS, (void **)&bits[i], NULL, 0);
++        if (!dib[i])
++            break;
++        memset(bits[i], i ? 255 : 0, size * size * 4);
++        old = SelectObject(dc, dib[i]);
++        if (!DrawIconEx(dc, 0, 0, better ? better : shape, size, size, 0, NULL, DI_NORMAL))
++            bits[i] = NULL;
++        GdiFlush();
++        SelectObject(dc, old);
++    }
++    if (bits[0] && bits[1] && alloc_picture(&made, size, size) >= 0) {
++        // Once on black and once on white: the difference tells how transparent it is.
++        for (int i = 0; i < size * size; i++) {
++            const uint8_t *black = bits[0] + i * 4, *white = bits[1] + i * 4;
++            int through = (white[0] - black[0] + white[1] - black[1] + white[2] - black[2]) / 3;
++            if (through < -40) {
++                made.invert[i] = 1; // text pointer: the opposite of what is below
++                memset(made.bgra + i * 4, 0, 4);
++            } else {
++                int alpha = 255 - av_clip_uint8(through);
++                for (int c = 0; c < 3; c++)
++                    made.bgra[i * 4 + c] = FFMIN(black[c], alpha);
++                made.bgra[i * 4 + 3] = alpha;
++            }
++        }
++        made.hot_x = info.xHotspot * size / w;
++        made.hot_y = info.yHotspot * size / h;
++        free_picture(&s->picture);
++        s->picture = made;
++    } else
++        free_picture(&made);
++    if (better)
++        DestroyCursor(better);
++    for (int i = 0; i < 2; i++)
++        if (dib[i])
++            DeleteObject(dib[i]);
++    if (dc)
++        DeleteDC(dc);
++}
++
++static void convert_colours(Picture *p, enum AVColorSpace matrix)
++{
++    double kr = matrix == AVCOL_SPC_BT709 ? 0.2126 : 0.299, kb = matrix == AVCOL_SPC_BT709 ? 0.0722 : 0.114;
++
++    if (p->matrix == matrix)
++        return;
++    p->matrix = matrix;
++    for (int i = 0; i < p->w * p->h; i++) {
++        const uint8_t *in = p->bgra + i * 4;
++        double y = in[2] * kr + in[1] * (1 - kr - kb) + in[0] * kb, a = in[3] / 255.0;
++        // In 1/16 steps, limited range.
++        p->yuva[i * 4 + 0] = lrint(16 * (16 * a + y * 219 / 255));
++        p->yuva[i * 4 + 1] = lrint(16 * (128 * a + (in[0] - y) / (2 * (1 - kb)) * 224 / 255));
++        p->yuva[i * 4 + 2] = lrint(16 * (128 * a + (in[2] - y) / (2 * (1 - kr)) * 224 / 255));
++        p->yuva[i * 4 + 3] = in[3];
++    }
++}
++
++static void paint(PointerContext *s, AVFrame *f, int left, int top)
++{
++    Picture *p = &s->picture;
++    int planar = f->format == AV_PIX_FMT_YUV420P;
++    int x0 = FFMAX(0, left), x1 = FFMIN(f->width, left + p->w);
++    int y0 = FFMAX(0, top), y1 = FFMIN(f->height, top + p->h);
++
++    if (x0 >= x1 || y0 >= y1)
++        return;
++    convert_colours(p, f->colorspace);
++    for (int y = y0; y < y1; y++) {
++        uint8_t *line = f->data[0] + y * (ptrdiff_t)f->linesize[0];
++        const int16_t *in = p->yuva + ((y - top) * p->w + x0 - left) * 4;
++        const uint8_t *invert = p->invert + (y - top) * p->w + x0 - left;
++        for (int x = x0; x < x1; x++, in += 4, invert++)
++            line[x] = *invert ? (line[x] > 125 ? 16 : 235) : av_clip_uint8((line[x] * (255 - in[3]) * 16 / 255 + in[0] + 8) >> 4);
++    }
++    // Every colour value belongs to 2 x 2 pixels.
++    for (int cy = y0 / 2; cy < AV_CEIL_RSHIFT(y1, 1); cy++)
++        for (int cx = x0 / 2; cx < AV_CEIL_RSHIFT(x1, 1); cx++) {
++            int alpha = 0, u = 0, v = 0;
++            uint8_t *pu, *pv;
++            for (int i = 0; i < 4; i++) {
++                int px = cx * 2 + (i & 1) - left, py = cy * 2 + (i >> 1) - top;
++                if (px >= 0 && py >= 0 && px < p->w && py < p->h) {
++                    const int16_t *in = p->yuva + (py * p->w + px) * 4;
++                    u     += in[1];
++                    v     += in[2];
++                    alpha += in[3];
++                }
++            }
++            if (!alpha)
++                continue;
++            if (planar) {
++                pu = f->data[1] + cy * (ptrdiff_t)f->linesize[1] + cx;
++                pv = f->data[2] + cy * (ptrdiff_t)f->linesize[2] + cx;
++            } else {
++                pu = f->data[1] + cy * (ptrdiff_t)f->linesize[1] + cx * 2;
++                pv = pu + 1;
++            }
++            *pu = av_clip_uint8((*pu * (1020 - alpha) * 16 / 255 + u + 32) >> 6);
++            *pv = av_clip_uint8((*pv * (1020 - alpha) * 16 / 255 + v + 32) >> 6);
++        }
++}
++
++static int send_picture(AVFilterLink *outlink, const AVFrame *source)
++{
++    PointerContext *s = outlink->src->priv;
++    AVFrame *out = ff_get_video_buffer(outlink, outlink->w, outlink->h);
++    int64_t time = av_rescale_q(s->next, av_inv_q(s->rate), AV_TIME_BASE_Q) + s->clock_offset;
++    Sample at = sample_at(s, time);
++    double sx = s->scale_x, sy = s->scale_y;
++    int ret, shown = 1;
++
++    if (!out)
++        return AVERROR(ENOMEM);
++    if ((ret = av_frame_copy_props(out, source)) < 0 || (ret = av_frame_copy(out, source)) < 0) {
++        av_frame_free(&out);
++        return ret;
++    }
++
++    if (s->window) {
++        shown = at.width > 0 && at.height > 0 && at.x >= 0 && at.y >= 0 && at.x < at.width && at.y < at.height;
++        if (shown) {
++            sx = outlink->w / at.width;
++            sy = outlink->h / at.height;
++            if (!s->stretch)
++                sx = sy = FFMIN(sx, sy);
++        }
++    }
++    if (!s->image) {
++        shown = shown && at.visible;
++        if (at.shape && at.shape != s->shape) {
++            s->shape = at.shape;
++            load_shape(s, at.shape);
++            // Never a video without pointer, even when a program hides its own from others.
++            if (!s->picture.bgra)
++                load_shape(s, LoadCursor(NULL, IDC_ARROW));
++        }
++    }
++    if (shown && s->picture.bgra)
++        paint(s, out, (int)floor(at.x * sx + 0.5) - s->picture.hot_x, (int)floor(at.y * sy + 0.5) - s->picture.hot_y);
++
++    out->pts      = s->next++;
++    out->duration = 1;
++    s->frames++;
++    return ff_filter_frame(outlink, out);
++}
++
++static int filter_frame(AVFilterLink *inlink, AVFrame *in)
++{
++    AVFilterContext *ctx = inlink->dst;
++    PointerContext *s = ctx->priv;
++    AVFilterLink *outlink = ctx->outputs[0];
++    int64_t time = av_rescale_q(in->pts, inlink->time_base, AV_TIME_BASE_Q);
++    int64_t offset = av_gettime_relative() - time;
++    double late = time * av_q2d(s->rate) / AV_TIME_BASE - s->next;
++    int ret = 0;
++
++    // Pictures wait for the encoder now and then. The shortest way ever seen is the true distance of both clocks.
++    if (!s->last || offset < s->clock_offset)
++        s->clock_offset = offset;
++
++    if (s->last && late < -1.0) {
++        s->dropped++;
++        av_frame_free(&in);
++        ff_inlink_request_frame(inlink);
++        return 0;
++    }
++    if (s->last) {
++        s->late_max     = FFMAX(s->late_max, late);
++        s->late_sum    += late;
++        s->late_square += late * late;
++        s->late_count++;
++    } else if (late > 0)
++        late = 0; // the first picture is the beginning
++    while (s->last && late >= 1.0 && ret >= 0) {
++        ret = send_picture(outlink, s->last);
++        s->repeated++;
++        late -= 1.0;
++    }
++    if (ret >= 0)
++        ret = send_picture(outlink, in);
++    av_frame_free(&s->last);
++    s->last = in;
++    return ret;
++}
++
++static int activate(AVFilterContext *ctx)
++{
++    AVFilterLink *inlink = ctx->inputs[0], *outlink = ctx->outputs[0];
++    PointerContext *s = ctx->priv;
++    AVFrame *in = NULL;
++    int64_t pts;
++    int ret, status;
++
++    FF_FILTER_FORWARD_STATUS_BACK(outlink, inlink);
++    ret = ff_inlink_consume_frame(inlink, &in);
++    if (ret < 0)
++        return ret;
++    if (ret > 0) {
++        ret = filter_frame(inlink, in);
++        if (ret >= 0 && ff_inlink_queued_frames(inlink))
++            ff_filter_set_ready(ctx, 10);
++        return ret;
++    }
++    if (ff_inlink_acknowledge_status(inlink, &status, &pts)) {
++        ff_outlink_set_status(outlink, status, s->next);
++        return 0;
++    }
++    FF_FILTER_FORWARD_WANTED(outlink, inlink);
++    return FFERROR_NOT_READY;
++}
++
++static int config_output(AVFilterLink *outlink)
++{
++    AVFilterContext *ctx = outlink->src;
++    PointerContext *s = ctx->priv;
++
++    outlink->w = ctx->inputs[0]->w;
++    outlink->h = ctx->inputs[0]->h;
++    outlink->sample_aspect_ratio = ctx->inputs[0]->sample_aspect_ratio;
++    outlink->time_base = av_inv_q(s->rate);
++    ff_filter_link(outlink)->frame_rate = s->rate;
++    return 0;
++}
++
++static av_cold int init(AVFilterContext *ctx)
++{
++    PointerContext *s = ctx->priv;
++    int ret;
++
++    s->samples = av_calloc(SAMPLES, sizeof(*s->samples));
++    if (!s->samples)
++        return AVERROR(ENOMEM);
++    if (s->image && (ret = load_image(ctx)) < 0)
++        return ret;
++    if ((ret = pthread_mutex_init(&s->lock, NULL)))
++        return AVERROR(ret);
++    s->lock_ready = 1;
++    take_sample(s);
++    if ((ret = pthread_create(&s->thread, NULL, sample_thread, s)))
++        return AVERROR(ret);
++    s->thread_started = 1;
++    return 0;
++}
++
++static av_cold void uninit(AVFilterContext *ctx)
++{
++    PointerContext *s = ctx->priv;
++
++    atomic_store(&s->stop, 1);
++    if (s->thread_started)
++        pthread_join(s->thread, NULL);
++    if (s->lock_ready)
++        pthread_mutex_destroy(&s->lock);
++    if (s->frames > 0) {
++        double n = FFMAX(1, s->late_count), mean = s->late_sum / n, ms = 1000 / av_q2d(s->rate);
++        // Read by ApnaRecorder for its report, so it is printed at every log level the app uses.
++        av_log(ctx, AV_LOG_ERROR, "pointer-report frames=%"PRId64" repeated=%"PRId64" dropped=%"PRId64" uneven=%.1f latest=%.0f samples=%"PRId64"\n",
++               s->frames, s->repeated, s->dropped, sqrt(FFMAX(0, s->late_square / n - mean * mean)) * ms, s->late_max * ms, s->sample_count);
++    }
++    free_picture(&s->picture);
++    av_frame_free(&s->last);
++    av_freep(&s->samples);
++}
++
++#define OFFSET(x) offsetof(PointerContext, x)
++#define FLAGS AV_OPT_FLAG_VIDEO_PARAM|AV_OPT_FLAG_FILTERING_PARAM
++static const AVOption apnapointer_options[] = {
++    { "image",   "own pointer: file with raw BGRA pixels. Without it the pointer of Windows is used", OFFSET(image), AV_OPT_TYPE_STRING, { .str = NULL }, 0, 0, FLAGS },
++    { "w",       "width of the image",                        OFFSET(image_w), AV_OPT_TYPE_INT,    { .i64 = 0 }, 0, MAX_SIZE, FLAGS },
++    { "h",       "height of the image",                       OFFSET(image_h), AV_OPT_TYPE_INT,    { .i64 = 0 }, 0, MAX_SIZE, FLAGS },
++    { "hot_x",   "point of the image that is the mouse place", OFFSET(hot_x),  AV_OPT_TYPE_INT,    { .i64 = 0 }, 0, MAX_SIZE, FLAGS },
++    { "hot_y",   "point of the image that is the mouse place", OFFSET(hot_y),  AV_OPT_TYPE_INT,    { .i64 = 0 }, 0, MAX_SIZE, FLAGS },
++    { "size",    "size of the pointer of Windows in the video", OFFSET(size),  AV_OPT_TYPE_INT,    { .i64 = 32 }, 8, MAX_SIZE, FLAGS },
++    { "left",    "left side of the recorded area on the desktop", OFFSET(left), AV_OPT_TYPE_INT,   { .i64 = 0 }, INT_MIN, INT_MAX, FLAGS },
++    { "top",     "upper side of the recorded area on the desktop", OFFSET(top), AV_OPT_TYPE_INT,   { .i64 = 0 }, INT_MIN, INT_MAX, FLAGS },
++    { "scale_x", "video pixels per screen pixel",             OFFSET(scale_x), AV_OPT_TYPE_DOUBLE, { .dbl = 1 }, 0.01, 100, FLAGS },
++    { "scale_y", "video pixels per screen pixel",             OFFSET(scale_y), AV_OPT_TYPE_DOUBLE, { .dbl = 1 }, 0.01, 100, FLAGS },
++    { "window",  "handle of the recorded window instead of left, top and scale", OFFSET(window), AV_OPT_TYPE_INT64, { .i64 = 0 }, 0, INT64_MAX, FLAGS },
++    { "stretch", "the window fills the video in both directions", OFFSET(stretch), AV_OPT_TYPE_BOOL, { .i64 = 0 }, 0, 1, FLAGS },
++    { "rate",    "frame rate of the video",                   OFFSET(rate),    AV_OPT_TYPE_VIDEO_RATE, { .str = "30" }, 0, INT_MAX, FLAGS },
++    { NULL }
++};
++
++AVFILTER_DEFINE_CLASS(apnapointer);
++
++static const enum AVPixelFormat pix_fmts[] = { AV_PIX_FMT_NV12, AV_PIX_FMT_YUV420P, AV_PIX_FMT_NONE };
++
++static const AVFilterPad outputs[] = {
++    { .name = "default", .type = AVMEDIA_TYPE_VIDEO, .config_props = config_output },
++};
++
++const FFFilter ff_vf_apnapointer = {
++    .p.name        = "apnapointer",
++    .p.description = NULL_IF_CONFIG_SMALL("Constant frame rate and an evenly moving mouse pointer for screen recordings."),
++    .p.priv_class  = &apnapointer_class,
++    .priv_size     = sizeof(PointerContext),
++    .init          = init,
++    .uninit        = uninit,
++    .activate      = activate,
++    FILTER_INPUTS(ff_video_default_filterpad),
++    FILTER_OUTPUTS(outputs),
++    FILTER_PIXFMTS_ARRAY(pix_fmts),
++};
