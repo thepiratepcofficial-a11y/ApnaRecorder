@@ -3,8 +3,8 @@ using System.Diagnostics;
 namespace ApnaRecorder;
 
 /// <summary>
-/// Small built-in video editor. Left the picture, right the settings of what is selected, below the
-/// tools and the time line. All work is done by FFmpeg on this PC.
+/// Small built-in video editor. Left the library with everything that can be added, in the middle the picture,
+/// right the settings of what is selected, below the tools and the time line. All work is done by FFmpeg on this PC.
 /// </summary>
 public sealed class EditorForm : Form
 {
@@ -18,8 +18,11 @@ public sealed class EditorForm : Form
     private readonly Label _time = new() { AutoSize = true, Font = new Font("Consolas", 11, FontStyle.Bold), ForeColor = EditorUi.Text, Margin = new Padding(6, 9, 8, 0) };
     private readonly Label _status = new() { Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleLeft, ForeColor = EditorUi.Dim, AutoEllipsis = true };
     private readonly ProgressBar _progress = new() { Dock = DockStyle.Right, Width = 220, Maximum = 1000, Visible = false };
-    private readonly Button _cancel, _play, _split, _delete, _freeze, _remove, _keep, _undo, _redo, _voice;
-    private readonly FlowLayoutPanel _tools, _adds;
+    private readonly Button _cancel, _play, _split, _delete, _freeze, _remove, _keep, _undo, _redo, _voice, _group, _ungroup;
+    private readonly FlowLayoutPanel _tools;
+    private readonly LibraryPanel _library;
+    private readonly ValueSlider _zoom;
+    private readonly ToolTip _tips = new() { AutoPopDelay = 12000 };
     private readonly System.Windows.Forms.Timer _resized = new() { Interval = 150 };
     private CancellationTokenSource? _exporting;
     private EditState? _saved; // state of the last export, to warn before closing
@@ -49,39 +52,40 @@ public sealed class EditorForm : Form
         KeyPreview = true;
         AllowDrop = true;
 
-        FlowLayoutPanel Bar() => new() { Dock = DockStyle.Bottom, AutoSize = true, Padding = new Padding(6, 2, 6, 2), BackColor = EditorUi.Back };
-        _tools = Bar();
-        _adds = Bar();
-        Button Tool(FlowLayoutPanel bar, string text, Action click, Color? back = null)
+        _tools = new FlowLayoutPanel { Dock = DockStyle.Bottom, AutoSize = true, Padding = new Padding(6, 2, 6, 2), BackColor = EditorUi.Back };
+        Button Tool(string text, string tip, Action click, Color? back = null)
         {
             var b = EditorUi.Button(text, click, 0, back);
-            bar.Controls.Add(b);
+            _tips.SetToolTip(b, tip);
+            _tools.Controls.Add(b);
             return b;
         }
-        _play = Tool(_tools, "▶ Play", TogglePlay, EditorUi.Accent);
+        _play = Tool("▶ Play", "Play or pause (space bar)", TogglePlay, EditorUi.Accent);
         _play.Width = 92;
         _tools.Controls.Add(_time);
-        _split = Tool(_tools, "✂ Split", Split);
-        _delete = Tool(_tools, "🗑 Delete", Delete);
-        _freeze = Tool(_tools, "❄ Freeze", () => _project.FreezeAt(_timeline.Position, 2));
-        Tool(_tools, "[ From", () => MarkRange(start: true));
-        Tool(_tools, "To ]", () => MarkRange(start: false));
-        _remove = Tool(_tools, "Cut part", () => EditRange(_project.Remove));
-        _keep = Tool(_tools, "Keep part", () => EditRange(_project.Keep));
-        _undo = Tool(_tools, "↶ Undo", _project.Undo);
-        _redo = Tool(_tools, "↷ Redo", _project.Redo);
-        Tool(_tools, "−", () => _timeline.Zoom(0.6));
-        Tool(_tools, "+", () => _timeline.Zoom(1.6));
+        _voice = Tool("■ Stop voice", "End the voice recording", ToggleVoice, Color.FromArgb(190, 32, 32));
+        _voice.Visible = false;
+        _split = Tool("✂ Split", "Cut at the red line (S)", Split);
+        _delete = Tool("🗑 Delete", "Delete what is selected (Del)", Delete);
+        _freeze = Tool("❄ Freeze", "Let the picture stand still for 2 seconds at the red line", () => _project.FreezeAt(_timeline.Position, 2));
+        Tool("[ From", "Selected part begins at the red line (I). Or drag on the time scale.", () => MarkRange(start: true));
+        Tool("To ]", "Selected part ends at the red line (O)", () => MarkRange(start: false));
+        _remove = Tool("Cut part", "Remove the selected part", () => EditRange(_project.Remove));
+        _keep = Tool("Keep part", "Keep only the selected part", () => EditRange(_project.Keep));
+        _group = Tool("Group", "Selected parts stay together (Ctrl+G). Select several: Ctrl + click, or draw a frame in the empty area of the time line.", GroupSelected);
+        _ungroup = Tool("Ungroup", "Take the group apart (Ctrl+Shift+G)", UngroupSelected);
+        _undo = Tool("↶ Undo", "Ctrl+Z", _project.Undo);
+        _redo = Tool("↷ Redo", "Ctrl+Y", _project.Redo);
+        _zoom = new ValueSlider("Time line zoom", 0, 1, 0, _ => "", v => _timeline.ZoomPart = v) { Width = 120, Height = 34, BackColor = EditorUi.Back, Margin = new Padding(8, 2, 3, 2), Font = new Font("Segoe UI", 8) };
+        _tips.SetToolTip(_zoom, "Zoom of the time line. Also: Ctrl + mouse wheel.");
+        _tools.Controls.Add(_zoom);
+        Tool("Fit", "Show the whole video in the time line", _timeline.Fit);
+        Tool("⚙ Export", "Shape (16:9, Reels 9:16), format, size, save", () => { _timeline.Select(Pick.None); _panel!.ShowFor(Pick.None, _timeline.SelectedIds); }, EditorUi.Go);
 
-        Tool(_adds, "+ Video", AddFiles);
-        Tool(_adds, "T Text ▾", () => ShowMenu(_adds.Controls[1], TextPresets().Select(p => (p.Name, (Action)(() => AddItem(p.Item))))));
-        Tool(_adds, "★ Sticker ▾", () => ShowMenu(_adds.Controls[2], Enum.GetValues<ShapeKind>().Select(s => (s.ToString(), (Action)(() => AddItem(new Overlay
-        { Kind = OverlayKind.Shape, Shape = s, Width = s is ShapeKind.Highlight or ShapeKind.Box ? 0.3 : 0.14, Colour = s switch { ShapeKind.Check => Color.LimeGreen, ShapeKind.Highlight or ShapeKind.Star => Color.Gold, ShapeKind.Bubble => Color.White, _ => Color.Red } }))))));
-        Tool(_adds, "🖼 Picture / logo", AddPicture);
-        Tool(_adds, "▣ Video on top", AddVideoOnTop);
-        Tool(_adds, "♫ Music", AddMusic);
-        _voice = Tool(_adds, "🎙 Voiceover", ToggleVoice);
-        Tool(_adds, "⚙ Shape and export", () => _timeline.Select(Pick.None), EditorUi.Go);
+        _library = new LibraryPanel(_tips) { Dock = DockStyle.Left, Width = 216 };
+        _library.Used += item => Use(item, null, null);
+        _library.Dragged += DragItem;
+        _library.Cancelled += ClearHints;
 
         var bottom = new Panel { Dock = DockStyle.Bottom, Height = 32, Padding = new Padding(10, 3, 10, 3), BackColor = EditorUi.Side };
         _cancel = EditorUi.Button("Cancel", () => _exporting?.Cancel(), 80);
@@ -94,11 +98,17 @@ public sealed class EditorForm : Form
         _panel = new EditorPanel(_project) { Dock = DockStyle.Right, Width = 326, ExportPage = MakeExportPage };
         _panel.DetachSound += index => { if (_project.DetachSound(index) is { } id) _timeline.Select(new Pick(PickKind.Sound, -1, id)); else _status.Text = "This clip has no sound."; };
 
-        // The last one added is placed first: status line, time line, settings, then both tool rows.
+        _panel.ShowTransition += PlayTransition;
+        // These buttons are part of the page that is built again afterwards.
+        _panel.GroupWanted += () => BeginInvoke(GroupSelected);
+        _panel.UngroupWanted += () => BeginInvoke(UngroupSelected);
+        _panel.DeleteWanted += () => BeginInvoke(Delete);
+
+        // The last one added is placed first: status line, time line, tools, then library and settings beside the picture.
         Controls.Add(_screen);
-        Controls.Add(_adds);
-        Controls.Add(_tools);
+        Controls.Add(_library);
         Controls.Add(_panel);
+        Controls.Add(_tools);
         Controls.Add(_timeline);
         Controls.Add(bottom);
         ResumeLayout(false);
@@ -107,25 +117,35 @@ public sealed class EditorForm : Form
         _preview = new EditorPreview(ffmpeg);
         _preview.FrameReady += (picture, time) =>
         {
+            _screen.Playing = _preview.IsPlaying;
             _screen.Show(picture, _preview.IsPlaying ? time : _timeline.Position);
             if (!_preview.IsPlaying) return;
             _timeline.SetPosition(time, follow: true);
             ShowTime();
         };
         _preview.Started += VoiceStarted;
-        _preview.Stopped += () => { _play.Text = "▶ Play"; FinishVoice(); };
+        _preview.Stopped += () => { _screen.Playing = false; _play.Text = "▶ Play"; FinishVoice(); };
         _timeline.Moved += t => { _preview.Stop(); ShowFrame(); };
         _timeline.RangeChanged += UpdateButtons;
-        _timeline.SelectionChanged += () => { _panel.ShowFor(_timeline.Selected); _screen.SetState(_project.State, _timeline.Selected.Id); UpdateButtons(); };
+        _timeline.SelectionChanged += () => { ShowSelection(); UpdateButtons(); };
+        _timeline.Zoomed += () => _zoom.SetValue(_timeline.ZoomPart);
+        _timeline.MenuWanted += TimelineMenu;
         _timeline.ClipTrimmed += (i, clip) => _project.SetClip(i, clip);
-        _timeline.ClipMoved += (i, target) => { _project.MoveClipTo(i, target); _timeline.Select(new Pick(PickKind.Clip, target > i ? target - 1 : target)); };
-        _timeline.ItemChanged += item => _project.Set(item);
+        _timeline.ClipsMoved += (ids, target) => _project.MoveMany(ids, target);
+        _timeline.ItemsChanged += items => _project.SetMany(items);
         _timeline.Trimming += (state, t) => { _preview.Stop(); _preview.ShowFrame(state, Math.Max(0, t)); };
-        _screen.ItemClicked += id => { if (id is { } known) _timeline.Select(new Pick(PickKind.Overlay, -1, known)); else if (_timeline.Selected.Kind == PickKind.Overlay) _timeline.Select(Pick.None); };
-        _screen.ItemChanged += (item, done) => _project.Set(item, "mouse" + item.Id);
+        _screen.ItemClicked += (id, alone) => { if (id is { } known) _timeline.Select(new Pick(PickKind.Overlay, -1, known), alone); else if (_timeline.Selected.Kind == PickKind.Overlay) _timeline.Select(Pick.None); };
+        _screen.ItemsChanged += (items, done) => _project.SetMany(items, "mouse" + items.First().Id);
         _project.Changed += () => { _preview.Stop(); RefreshAll(); };
         DragEnter += (_, e) => e.Effect = e.Data?.GetDataPresent(DataFormats.FileDrop) == true ? DragDropEffects.Copy : DragDropEffects.None;
-        DragDrop += async (_, e) => { if (e.Data?.GetData(DataFormats.FileDrop) is string[] dropped) await LoadFilesAsync(dropped); };
+        DragOver += (_, e) =>
+        {
+            if (e.Data?.GetDataPresent(DataFormats.FileDrop) != true) return;
+            var p = _timeline.PointToClient(new Point(e.X, e.Y));
+            if (_timeline.ClientRectangle.Contains(p) && _project.Clips.Count > 0) _timeline.HintInsert(p.X); else _timeline.ClearHint();
+        };
+        DragLeave += (_, _) => ClearHints();
+        DragDrop += (_, e) => { ClearHints(); if (_exporting == null && e.Data?.GetData(DataFormats.FileDrop) is string[] dropped) DropFiles(dropped, new Point(e.X, e.Y)); };
         // Every kind of resizing: border, maximize, snap, other monitor, other scaling. The picture is calculated again in the new size.
         _screen.Resize += (_, _) => { _resized.Stop(); _resized.Start(); };
         _resized.Tick += (_, _) =>
@@ -142,7 +162,7 @@ public sealed class EditorForm : Form
             if (Width > free.Width || Height > free.Height) WindowState = FormWindowState.Maximized;
         };
         Shown += async (_, _) => await LoadFilesAsync(files.ToArray());
-        _panel.ShowFor(Pick.None);
+        _panel.ShowFor(Pick.None, _timeline.SelectedIds);
         RefreshAll();
         _status.Text = "Open or drop a video to begin.";
     }
@@ -154,12 +174,12 @@ public sealed class EditorForm : Form
         return tenths ? text + "." + t.Milliseconds / 100 : text;
     }
 
-    private static void ShowMenu(Control below, IEnumerable<(string Text, Action Click)> items)
+    private static void ShowMenu(Control owner, Point at, IEnumerable<(string Text, Action Click)> items)
     {
         var menu = new ContextMenuStrip { Font = new Font("Segoe UI", 10) };
         foreach (var (text, click) in items) menu.Items.Add(text, null, (_, _) => click());
         menu.Closed += (_, _) => menu.BeginInvoke(menu.Dispose);
-        menu.Show(below, new Point(0, below.Height));
+        menu.Show(owner, at);
     }
 
     // -------------------------------------------------------------- adding
@@ -172,72 +192,226 @@ public sealed class EditorForm : Form
         return dialog.ShowDialog(this) == DialogResult.OK ? dialog.FileNames : Array.Empty<string>();
     }
 
-    private async void AddFiles() => await LoadFilesAsync(Ask("Add videos", VideoTypes, several: true));
+    private static readonly string[] PictureTypes = { ".png", ".jpg", ".jpeg", ".bmp", ".gif", ".tif", ".tiff" }, SoundTypes = { ".mp3", ".m4a", ".wav", ".aac", ".ogg", ".opus", ".flac", ".wma" };
+    private static bool Is(string file, string[] types) => types.Contains(Path.GetExtension(file).ToLowerInvariant());
 
-    private async Task LoadFilesAsync(string[] files)
+    /// <summary>Puts videos between the clips. Null = at the end.</summary>
+    private async Task LoadFilesAsync(string[] files, double? time = null)
     {
+        var videos = new List<MediaInfo>();
+        string? problem = null;
         foreach (var file in files)
         {
-            try
-            {
-                _status.Text = "Opening " + Path.GetFileName(file) + "...";
-                var media = await MediaInfo.ReadAsync(_ffmpeg, file);
-                bool first = _project.Clips.Count == 0 && !_project.CanUndo;
-                _project.Add(media);
-                if (first) _saved = _project.State; // nothing edited yet
-                _status.Text = $"Drag on the time scale to select a part. Drag the ends of a clip to shorten it. Preview {_preview.PictureSize.Width}x{_preview.PictureSize.Height}, {Math.Min(EditorPreview.MaxFps, _project.State.Fps)} fps.";
-            }
-            catch (Exception ex) { _status.Text = ex.Message; }
+            _status.Text = "Opening " + Path.GetFileName(file) + "...";
+            try { videos.Add(await MediaInfo.ReadAsync(_ffmpeg, file)); } catch (Exception ex) { problem = ex.Message; }
+        }
+        if (IsDisposed) return;
+        if (videos.Count > 0)
+        {
+            bool first = _project.Clips.Count == 0 && !_project.CanUndo;
+            int index = _project.InsertAt(time ?? _project.Length, videos);
+            if (first) _saved = _project.State; // nothing edited yet
+            else ShowClip(index);
+        }
+        _status.Text = problem ?? (videos.Count == 0 ? "" : $"Drag things from the left onto the picture or the time line. Preview {_preview.PictureSize.Width}x{_preview.PictureSize.Height}, {Math.Min(EditorPreview.MaxFps, _project.State.Fps)} fps.");
+    }
+
+    private void ShowClip(int index)
+    {
+        _timeline.Select(new Pick(PickKind.Clip, index));
+        _timeline.SetPosition(_project.State.StartOf(index) + _project.State.OverlapAt(index), follow: true);
+        ShowFrame();
+    }
+
+    /// <summary>Files from the Windows Explorer.</summary>
+    private async void DropFiles(string[] files, Point screen)
+    {
+        var onLine = _timeline.PointToClient(screen);
+        bool line = _timeline.ClientRectangle.Contains(onLine);
+        double? time = line ? _timeline.TimeAt(onLine.X) : null;
+        var place = _screen.PlaceAt(_screen.PointToClient(screen));
+        var videos = files.Where(f => !Is(f, PictureTypes) && !Is(f, SoundTypes)).ToArray();
+        if (_project.Clips.Count == 0) await LoadFilesAsync(videos);
+        else if (videos.Length > 0 && line) await LoadFilesAsync(videos, _timeline.InsertPlace(onLine.X).Time);
+        else if (videos.Length > 0) AskPlace(this, PointToClient(screen), videos, place);
+        foreach (var file in files.Where(f => Is(f, PictureTypes))) AddPicture(file, time, place);
+        foreach (var file in files.Where(f => Is(f, SoundTypes))) await AddMusicAsync(file, time);
+    }
+
+    /// <summary>Asks where videos belong. Without files they are chosen afterwards.</summary>
+    private void AskPlace(Control owner, Point at, string[]? files, PointF? place = null)
+    {
+        async void Insert(double time) { double t = time; if ((files ?? Ask("Add videos", VideoTypes, several: true)) is { Length: > 0 } f) await LoadFilesAsync(f, t); }
+        if (_project.Clips.Count == 0) { Insert(0); return; }
+        double now = _timeline.Position;
+        var menu = new List<(string, Action)>();
+        if (now > 0.05 && now < _project.Length - 0.05) menu.Add(($"At the red line ({Time(now)})", () => Insert(now)));
+        menu.Add(("At the beginning", () => Insert(0)));
+        menu.Add(("At the end", () => Insert(_project.Length)));
+        menu.Add(("Small, on top of the video", () => AddVideoOnTop(files?.FirstOrDefault(), null, place)));
+        ShowMenu(owner, at, menu);
+    }
+
+    // ------------------------------------------------------------- library
+
+    /// <summary>Uses something from the library. Without time it goes to the red line, without place to its usual place.</summary>
+    private async void Use(LibraryItem item, double? time, PointF? place)
+    {
+        if (_exporting != null) return;
+        _timeline.Focus(); // otherwise Delete would still go to a text field
+        if (_project.Clips.Count == 0 && item.Kind != LibraryKind.Video) { _status.Text = "Add a video first."; return; }
+        switch (item.Kind)
+        {
+            case LibraryKind.Video when time is { } t:
+                if (Ask("Add videos", VideoTypes, several: true) is { Length: > 0 } files) await LoadFilesAsync(files, t);
+                break;
+            case LibraryKind.Video: AskPlace(this, PointToClient(MousePosition), null); break;
+            case LibraryKind.VideoOnTop: AddVideoOnTop(null, time, place); break;
+            case LibraryKind.Picture:
+                if (Ask("Add a picture or logo", "Pictures|" + string.Join(";", PictureTypes.Select(t => "*" + t)), false).FirstOrDefault() is { } picture) AddPicture(picture, time, place);
+                break;
+            case LibraryKind.Music:
+                if (Ask("Background music", "Sound|" + string.Join(";", SoundTypes.Select(t => "*" + t)) + ";*.mp4|All files|*.*", false).FirstOrDefault() is { } music) await AddMusicAsync(music, time);
+                break;
+            case LibraryKind.Voice:
+                if (time is { } from) _timeline.SetPosition(from);
+                ToggleVoice();
+                break;
+            case LibraryKind.Overlay: AddItem(item.Overlay!, time, place); break;
+            case LibraryKind.Transition: UseTransition(item.Transition, JoinForClick()); break;
+            case LibraryKind.Template: await UseTemplateAsync(item.Template!, time, place); break;
         }
     }
 
-    private void AddItem(Overlay item)
+    /// <summary>The selected place between two clips, or the only one, or the one in front of the selected clip.</summary>
+    private int JoinForClick()
+    {
+        var pick = _timeline.Selected;
+        if (pick.Kind is PickKind.Join or PickKind.Clip && pick.Index > 0) return pick.Index;
+        return _project.Clips.Count == 2 ? 1 : 0;
+    }
+
+    private void UseTransition(Transition kind, int index)
+    {
+        if (index < 1)
+        {
+            _status.Text = _project.Clips.Count < 2 ? "A transition needs two clips. Add a second video, or cut this one with ✂ Split." : "Click the round sign between two clips first, or drag the transition onto it.";
+            return;
+        }
+        _project.SetTransition(index, kind);
+        _timeline.Select(new Pick(PickKind.Join, index));
+        PlayTransition(index);
+    }
+
+    /// <summary>Plays from shortly before to shortly after a transition.</summary>
+    private void PlayTransition(int index)
+    {
+        if (index < 1 || index >= _project.Clips.Count) return;
+        var state = _project.State;
+        double from = Math.Max(0, state.StartOf(index) - 0.8), to = Math.Min(state.Length, state.StartOf(index) + state.OverlapAt(index) + 0.8);
+        _preview.Stop();
+        SizeChangedNow();
+        _timeline.SetPosition(from, follow: true);
+        _preview.Play(state, from, until: to);
+        _play.Text = "❚❚ Pause";
+    }
+
+    private async Task UseTemplateAsync(EditorTemplates.Template template, double? time, PointF? place)
+    {
+        MediaInfo? video = null;
+        if (template.NeedsVideo)
+        {
+            if (Ask("Second video", VideoTypes, false).FirstOrDefault() is not { } file) return;
+            try { video = await MediaInfo.ReadAsync(_ffmpeg, file); } catch (Exception ex) { _status.Text = ex.Message; return; }
+            if (IsDisposed || _project.Clips.Count == 0) return;
+        }
+        var (state, main) = EditorTemplates.Apply(template, _project.State, time ?? _timeline.Position, video, place);
+        _project.Apply(state);
+        _timeline.Select(new Pick(PickKind.Overlay, -1, main));
+        ShowItem(state.Overlays.First(o => o.Id == main));
+        _status.Text = "Added as a group. Click a part and change its text on the right. It moves together; \"Ungroup\" takes it apart.";
+    }
+
+    /// <summary>Moves the red line to where the new thing can be seen, if it is not there already.</summary>
+    private void ShowItem(Item item)
+    {
+        double now = _timeline.Position;
+        if (item is Overlay { Motion: TextMotion.Credits }) _timeline.SetPosition(item.Start + item.Length / 2, follow: true); // before that they are still below the picture
+        else if (now < item.Start || now >= item.End - 0.05) _timeline.SetPosition(item.Start + Math.Min(0.6, item.Length / 2), follow: true);
+        ShowFrame();
+    }
+
+    /// <summary>Something from the library is dragged over the window, or dropped.</summary>
+    private void DragItem(LibraryItem item, Point screen, bool done)
+    {
+        var p = _timeline.PointToClient(screen);
+        bool line = _timeline.ClientRectangle.Contains(p) && _project.Clips.Count > 0;
+        var place = _project.Clips.Count > 0 ? _screen.PlaceAt(_screen.PointToClient(screen)) : null;
+        if (!done)
+        {
+            Overlay? ghost = item.Kind switch
+            {
+                LibraryKind.Overlay => item.Overlay!,
+                LibraryKind.Picture => new Overlay { Kind = OverlayKind.Image, Width = 0.18 },
+                LibraryKind.VideoOnTop => new Overlay { Kind = OverlayKind.Video, Width = 0.3 },
+                LibraryKind.Template when item.Template!.Free => new Overlay { Kind = OverlayKind.Video, Width = 0.4, Height = 0.2 },
+                _ => null
+            };
+            if (place is { } at && ghost != null) _screen.SetGhost(ghost with { X = at.X, Y = at.Y }, item.Name); else _screen.SetGhost(null);
+            if (!line) _timeline.ClearHint();
+            else if (item.Kind == LibraryKind.Video) _timeline.HintInsert(p.X);
+            else if (item.Kind == LibraryKind.Transition) _timeline.HintJoin(p.X);
+            else _timeline.HintItem(p.X, item.Overlay?.Length ?? 4, item.Name);
+            return;
+        }
+        ClearHints();
+        _timeline.Focus();
+        if (item.Kind == LibraryKind.Transition) { if (line) UseTransition(item.Transition, _timeline.NearestJoin(p.X)); }
+        else if (line) Use(item, item.Kind == LibraryKind.Video ? _timeline.InsertPlace(p.X).Time : _timeline.TimeAt(p.X), null);
+        else if (place != null) Use(item, null, place);
+    }
+
+    private void ClearHints() { _screen.SetGhost(null); _timeline.ClearHint(); }
+
+    private void AddItem(Overlay item, double? time = null, PointF? place = null)
     {
         if (_project.Clips.Count == 0) { _status.Text = "Add a video first."; return; }
-        double start = Math.Min(_timeline.Position, Math.Max(0, _project.Length - 0.5));
+        double start = Math.Clamp(time ?? _timeline.Position, 0, Math.Max(0, _project.Length - 0.5));
         item = item with { Id = Guid.NewGuid(), Start = start, Length = Math.Min(item.Length, Math.Max(0.5, _project.Length - start)) };
+        if (place is { } p) item = item with { X = p.X, Y = p.Y };
         _project.Set(item);
         _timeline.Select(new Pick(PickKind.Overlay, -1, item.Id));
+        ShowItem(item);
     }
 
-    private static IEnumerable<(string Name, Overlay Item)> TextPresets()
+    private void AddPicture(string file, double? time, PointF? place)
     {
-        var text = new Overlay { Kind = OverlayKind.Text, Width = 0.9, FadeIn = 0.3, FadeOut = 0.3 };
-        yield return ("Title", text with { Text = "Your title", Size = 0.13, Outline = true });
-        yield return ("Caption (bottom)", text with { Text = "Your caption", Size = 0.06, Y = 0.88, Outline = true, FadeIn = 0, FadeOut = 0 });
-        yield return ("Lower third (name)", text with { Text = "Your name\nWhat you do", Size = 0.05, X = 0.2, Y = 0.8, Width = 0.5, Align = StringAlignment.Near, Box = Color.FromArgb(200, 20, 90, 170), Motion = TextMotion.SlideIn, FadeIn = 0 });
-        yield return ("Label in a box", text with { Text = "Click here", Size = 0.06, Colour = Color.Black, Box = Color.FromArgb(230, 255, 205, 50), Width = 0.6 });
-        yield return ("Credits", text with { Text = "Thank you for watching\n\nMade with\nApnaRecorder", Size = 0.07, Motion = TextMotion.Credits, Length = 8, FadeIn = 0, FadeOut = 0 });
-    }
-
-    private void AddPicture()
-    {
-        if (Ask("Add a picture or logo", "Pictures|*.png;*.jpg;*.jpeg;*.bmp;*.gif;*.tif;*.tiff", false).FirstOrDefault() is not { } file) return;
         try { using var test = Image.FromFile(file); }
         catch { _status.Text = "This picture could not be opened."; return; }
-        AddItem(new Overlay { Kind = OverlayKind.Image, File = file, Width = 0.18, X = 0.88, Y = 0.12, Length = 36000 });
+        AddItem(new Overlay { Kind = OverlayKind.Image, File = file, Width = 0.18, X = 0.88, Y = 0.12, Length = 36000 }, time, place);
     }
 
-    private async void AddVideoOnTop()
+    private async void AddVideoOnTop(string? file, double? time, PointF? place)
     {
         if (_project.Clips.Count == 0) { _status.Text = "Add a video first."; return; }
-        if (Ask("Video on top (picture in picture)", VideoTypes, false).FirstOrDefault() is not { } file) return;
+        file ??= Ask("Video on top (picture in picture)", VideoTypes, false).FirstOrDefault();
+        if (file == null) return;
         try
         {
             var media = await MediaInfo.ReadAsync(_ffmpeg, file);
-            AddItem(new Overlay { Kind = OverlayKind.Video, Media = media, Width = 0.3, X = 0.82, Y = 0.8, Length = media.Duration });
+            AddItem(new Overlay { Kind = OverlayKind.Video, Media = media, Width = 0.3, X = 0.82, Y = 0.8, Length = media.Duration }, time, place);
         }
         catch (Exception ex) { _status.Text = ex.Message; }
     }
 
-    private async void AddMusic()
+    private async Task AddMusicAsync(string file, double? time)
     {
         if (_project.Clips.Count == 0) { _status.Text = "Add a video first."; return; }
-        if (Ask("Background music", "Sound|*.mp3;*.m4a;*.wav;*.aac;*.ogg;*.opus;*.flac;*.wma;*.mp4|All files|*.*", false).FirstOrDefault() is not { } file) return;
         try
         {
             double length = await MediaInfo.ReadSoundLengthAsync(_ffmpeg, file);
-            var music = new Sound { Kind = SoundKind.Music, File = file, FileLength = length, Length = _project.Length, Loop = length < _project.Length, Volume = 0.4, Duck = true, FadeOut = 2 };
+            double start = Math.Clamp(time ?? 0, 0, Math.Max(0, _project.Length - 0.5)), needed = _project.Length - start;
+            var music = new Sound { Kind = SoundKind.Music, File = file, FileLength = length, Start = start, Length = needed, Loop = length < needed, Volume = 0.4, Duck = true, FadeOut = 2 };
             _project.Set(music);
             _timeline.Select(new Pick(PickKind.Sound, -1, music.Id));
         }
@@ -253,8 +427,7 @@ public sealed class EditorForm : Form
         if (_timeline.Position > _project.Length - 0.5) _timeline.SetPosition(0);
         _voiceWaiting = true;
         _voiceStart = _timeline.Position;
-        _voice.Text = "■ Stop";
-        _voice.BackColor = Color.FromArgb(190, 32, 32);
+        _voice.Visible = true;
         _status.Text = "Get ready...";
         _preview.Play(_project.State, _voiceStart, sound: false); // silent, or the microphone would record the video too
         _play.Text = "❚❚ Pause";
@@ -268,7 +441,7 @@ public sealed class EditorForm : Form
         {
             _voiceFile = Path.Combine(Path.GetDirectoryName(_project.Clips[0].Media.File)!, $"Voiceover {DateTime.Now:yyyy-MM-dd HH-mm-ss}.wav");
             _voiceRecorder = AudioTrackRecorder.StartMicrophone(_microphone, _voiceFile);
-            _status.Text = "Recording your voice. The video plays without sound. Press Stop when you are done.";
+            _status.Text = "Recording your voice. The video plays without sound. Press \"Stop voice\" when you are done.";
         }
         catch (Exception ex)
         {
@@ -281,8 +454,7 @@ public sealed class EditorForm : Form
     private void FinishVoice()
     {
         _voiceWaiting = false;
-        _voice.Text = "🎙 Voiceover";
-        _voice.BackColor = EditorUi.Field;
+        if (!IsDisposed) _voice.Visible = false;
         if (_voiceRecorder is not { } recorder) return;
         _voiceRecorder = null;
         double seconds = (DateTime.UtcNow - recorder.StartedAtUtc).TotalSeconds;
@@ -312,9 +484,38 @@ public sealed class EditorForm : Form
     private void Delete()
     {
         var pick = _timeline.Selected;
-        if (pick.Kind == PickKind.Clip) _project.RemoveClip(pick.Index);
-        else if (pick.Kind != PickKind.None) _project.RemoveItem(pick.Id);
+        if (pick.Kind == PickKind.Join) _project.SetTransition(pick.Index, Transition.None);
+        else if (_timeline.SelectedIds.Count > 0) _project.RemoveMany(_timeline.SelectedIds.ToList());
         else if (_timeline.Range != null) EditRange(_project.Remove);
+    }
+
+    private void GroupSelected() { if (_group.Enabled) _project.SetGroup(_timeline.SelectedIds.ToList(), together: true); }
+    private void UngroupSelected()
+    {
+        if (!_ungroup.Enabled) return;
+        var pick = _timeline.Selected;
+        _project.SetGroup(_timeline.SelectedIds.ToList(), together: false);
+        _timeline.Select(pick);
+    }
+
+    private void TimelineMenu(Point at)
+    {
+        double now = _timeline.Position;
+        var menu = new List<(string, Action)>
+        {
+            ("Insert video here...", async () => { if (Ask("Add videos", VideoTypes, several: true) is { Length: > 0 } files) await LoadFilesAsync(files, _timeline.InsertPlace(at.X).Time); }),
+            ("Split here", Split)
+        };
+        if (_delete.Enabled) menu.Add(("Delete", Delete));
+        if (_group.Enabled) menu.Add(("Group", GroupSelected));
+        if (_ungroup.Enabled) menu.Add(("Ungroup", UngroupSelected));
+        ShowMenu(_timeline, at, menu);
+    }
+
+    private void ShowSelection()
+    {
+        _panel.ShowFor(_timeline.Selected, _timeline.SelectedIds);
+        _screen.SetState(_project.State, _timeline.Selected.Id, _timeline.SelectedIds);
     }
 
     private void MarkRange(bool start)
@@ -352,8 +553,8 @@ public sealed class EditorForm : Form
         // The time line grows with its lanes, but never over the picture.
         int height = Math.Clamp(_timeline.WantedHeight, 110 * DeviceDpi / 96, Math.Max(120, ClientSize.Height * 2 / 5));
         if (_timeline.Height != height) _timeline.Height = height;
-        _screen.SetState(_project.State, _timeline.Selected.Id);
-        _panel.ShowFor(_timeline.Selected);
+        ShowSelection();
+        _zoom.SetValue(_timeline.ZoomPart);
         SizeChangedNow();
         ShowFrame();
         UpdateButtons();
@@ -380,9 +581,12 @@ public sealed class EditorForm : Form
     private void UpdateButtons()
     {
         bool idle = _exporting == null, any = _project.Clips.Count > 0;
-        _tools.Enabled = _adds.Enabled = _panel.Enabled = _timeline.Enabled = _screen.Enabled = idle;
+        _tools.Enabled = _library.Enabled = _panel.Enabled = _timeline.Enabled = _screen.Enabled = idle;
         _split.Enabled = _freeze.Enabled = _play.Enabled = any;
         _delete.Enabled = _timeline.Selected.Kind != PickKind.None || _timeline.Range != null;
+        var groups = EditProject.Members(_project.State).Where(m => _timeline.SelectedIds.Contains(m.Id)).Select(m => m.Group).ToList();
+        _ungroup.Enabled = groups.Any(g => g != Guid.Empty);
+        _group.Enabled = groups.Count > 1 && (groups.Contains(Guid.Empty) || groups.Distinct().Count() > 1);
         _remove.Enabled = _keep.Enabled = _timeline.Range != null;
         _undo.Enabled = _project.CanUndo;
         _redo.Enabled = _project.CanRedo;
@@ -391,6 +595,7 @@ public sealed class EditorForm : Form
 
     protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
     {
+        if (keyData == Keys.Escape && (_library.CancelDrag() | _timeline.CancelDrag())) return true;
         if (_exporting != null || ActiveControl is TextBox or ComboBox || FocusedTextBox(this)) return base.ProcessCmdKey(ref msg, keyData);
         switch (keyData)
         {
@@ -401,6 +606,11 @@ public sealed class EditorForm : Form
             case Keys.Delete: Delete(); return true;
             case Keys.Control | Keys.Z: _project.Undo(); return true;
             case Keys.Control | Keys.Y: _project.Redo(); return true;
+            case Keys.Control | Keys.A: _timeline.SelectAll(); return true;
+            case Keys.Control | Keys.G: GroupSelected(); return true;
+            case Keys.Control | Keys.Shift | Keys.G: UngroupSelected(); return true;
+            case Keys.Control | Keys.Oemplus or Keys.Control | Keys.Add: _timeline.Zoom(1.5); return true;
+            case Keys.Control | Keys.OemMinus or Keys.Control | Keys.Subtract: _timeline.Zoom(1 / 1.5); return true;
             case Keys.Left: Step(-1); return true;
             case Keys.Right: Step(1); return true;
             case Keys.Home: _timeline.SetPosition(0, true); _preview.Stop(); ShowFrame(); return true;
@@ -562,5 +772,6 @@ public sealed class EditorForm : Form
         _voiceRecorder = null;
         _preview.Dispose();
         _resized.Dispose();
+        _tips.Dispose();
     }
 }
