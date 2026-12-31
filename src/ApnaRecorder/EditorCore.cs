@@ -204,6 +204,9 @@ public sealed record EditState
     public CanvasFill Fill { get; init; } = CanvasFill.Bars;
 
     /// <summary>Seconds during which this clip and the one before are both visible.</summary>
+    /// <summary>The clip and the one before it come from the same recording, so both may show the same screen.</summary>
+    public bool ShowsSameScene(int index) => index > 0 && index < Clips.Count && string.Equals(Clips[index].Media.File, Clips[index - 1].Media.File, StringComparison.OrdinalIgnoreCase);
+
     public double OverlapAt(int index)
     {
         if (index <= 0 || index >= Clips.Count || Clips[index].Transition == Transition.None) return 0;
