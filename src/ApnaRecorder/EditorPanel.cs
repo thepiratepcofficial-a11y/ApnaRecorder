@@ -104,6 +104,11 @@ public sealed class EditorPanel : Panel
     /// <summary>The export page; made by the window.</summary>
     public Func<Control>? ExportPage;
     public event Action<int>? DetachSound;
+    /// <summary>Plays the transition in front of this clip.</summary>
+    public event Action<int>? ShowTransition;
+    /// <summary>Group, take apart, delete: for everything that is selected.</summary>
+    public event Action? GroupWanted, UngroupWanted, DeleteWanted;
+    private IReadOnlyCollection<Guid> _ids = Array.Empty<Guid>();
 
     public EditorPanel(EditProject project)
     {
@@ -113,12 +118,32 @@ public sealed class EditorPanel : Panel
         AutoScroll = true;
     }
 
-    public void ShowFor(Pick pick)
+    public void ShowFor(Pick pick, IReadOnlyCollection<Guid> ids)
     {
+        _ids = ids;
         // The same number can be another kind of clip after deleting or undo, and that needs other rows.
-        string form = pick.Kind == PickKind.Clip && pick.Index < _project.Clips.Count ? $"{_project.Clips[pick.Index].Freeze > 0}{pick.Index == 0}" : "";
+        string form = pick.Kind == PickKind.Clip && pick.Index < _project.Clips.Count ? $"{_project.Clips[pick.Index].Freeze > 0}{pick.Index == 0}"
+            : pick.Kind == PickKind.Overlay ? $"{_project.State.Overlays.Find(o => o.Id == pick.Id)?.CanStretch}" : "";
+        int groups = EditProject.Members(_project.State).Where(m => _ids.Contains(m.Id)).Select(m => m.Group).Distinct().Count();
+        bool grouped = EditProject.Members(_project.State).Any(m => _ids.Contains(m.Id) && m.Group != Guid.Empty);
+        if (_ids.Count > 1 || grouped) form += $"{_ids.Count} {groups} {grouped}";
+        _several = _ids.Count > 1 || grouped ? (_ids.Count, groups > 1 || !grouped, grouped) : null;
         if (pick != _pick || _rows == null || form != _form) { (_pick, _form) = (pick, form); Build(); }
         Fill();
+    }
+
+    private (int Count, bool CanGroup, bool CanUngroup)? _several;
+
+    private void SeveralRow()
+    {
+        if (_several is not { } s) return;
+        Heading(s.CanGroup ? $"{s.Count} parts selected" : s.Count > 1 ? $"Group of {s.Count} parts" : "Part of a group");
+        var buttons = new List<(string, Action)>();
+        if (s.CanGroup && s.Count > 1) buttons.Add(("Group", () => GroupWanted?.Invoke()));
+        if (s.CanUngroup) buttons.Add(("Ungroup", () => UngroupWanted?.Invoke()));
+        buttons.Add((s.Count > 1 ? "Delete all" : "Delete", () => DeleteWanted?.Invoke()));
+        Buttons(buttons.ToArray());
+        Note("Below: the settings of the part you clicked. Click another part to change that one.");
     }
 
     /// <summary>Values may have changed (undo, mouse in the preview).</summary>
@@ -136,8 +161,10 @@ public sealed class EditorPanel : Panel
         foreach (Control c in Controls.Cast<Control>().ToList()) { Controls.Remove(c); c.Dispose(); }
         _refresh.Clear();
         _rows = new FlowLayoutPanel { FlowDirection = FlowDirection.TopDown, WrapContents = false, AutoSize = true, Location = new Point(8, 6), BackColor = EditorUi.Side };
+        SeveralRow();
         switch (_pick.Kind)
         {
+            case PickKind.Join: TransitionRows(); break;
             case PickKind.Clip: ClipPage(); break;
             case PickKind.Overlay: OverlayPage(); break;
             case PickKind.Sound: SoundPage(); break;
@@ -295,16 +322,31 @@ public sealed class EditorPanel : Panel
                     ("Use for all clips", () => _project.Apply(_project.State with { Clips = _project.Clips.ConvertAll(x => x with { Look = C.Look }) })));
                 break;
             default:
-                Heading("Transition from the clip before");
-                if (_pick.Index == 0) { Note("This is the first clip. Select the second one, or split the video with ✂ Split."); break; }
-                string[] kinds = { "None (hard cut)", "Dissolve", "Fade through black", "Fade through white", "Wipe", "Slide" };
-                Choice("Kind", kinds, () => (int)C.Transition, i => Set(C with { Transition = (Transition)i }));
-                Slider("Duration", 0.2, 3, 0.8, v => $"{v:0.0} s", () => C.TransitionSeconds, v => Set(C with { TransitionSeconds = Math.Round(v, 1) }, "transition"));
-                Buttons(("Use between all clips", () => _project.Apply(_project.State with
-                { Clips = _project.Clips.Select((x, i) => i == 0 ? x : x with { Transition = C.Transition, TransitionSeconds = C.TransitionSeconds }).ToImmutableList() })));
+                TransitionRows();
                 break;
         }
     }
+
+    private void TransitionRows()
+    {
+        Heading("Transition from the clip before");
+        if (_pick.Index == 0) { Note("This is the first clip. Select the second one, or split the video with ✂ Split."); return; }
+        var tiles = new FlowLayoutPanel { Width = RowWidth + 6, Height = 4 * 62, Margin = Padding.Empty };
+        foreach (var item in LibraryPanel.Transitions)
+        {
+            var tile = new LibraryTile(item, _tips) { Size = new Size(68, 58), Font = new Font("Segoe UI", 8) };
+            tile.Used += i => { Set(C with { Transition = i.Transition }); if (i.Transition != Transition.None) ShowTransition?.Invoke(_pick.Index); };
+            _refresh.Add(() => tile.Chosen = C.Transition == item.Transition);
+            tiles.Controls.Add(tile);
+        }
+        _rows.Controls.Add(tiles);
+        Slider("Duration", 0.2, 3, 0.8, v => $"{v:0.0} s", () => C.TransitionSeconds, v => Set(C with { TransitionSeconds = Math.Round(v, 1) }, "transition"));
+        Buttons(("▶ Show it", () => ShowTransition?.Invoke(_pick.Index)), ("Use between all clips", () => _project.Apply(_project.State with
+        { Clips = _project.Clips.Select((x, i) => i == 0 ? x : x with { Transition = C.Transition, TransitionSeconds = C.TransitionSeconds }).ToImmutableList() })));
+        Note("It can last at most half of the shorter clip. Both clips run at the same time meanwhile, so the video gets shorter by this time.");
+    }
+
+    private readonly ToolTip _tips = new();
 
     // ------------------------------------------------------------- overlay
 
@@ -333,21 +375,35 @@ public sealed class EditorPanel : Panel
             string[] motions = { "None", "Slide in", "Credits (from bottom to top)" };
             Choice("Movement", motions, () => (int)O.Motion, i => Set(O with { Motion = (TextMotion)i }));
         }
+        else if (kind == OverlayKind.Blur)
+        {
+            Heading("Blurred area");
+            Note("Put it over a password, face or number. In the picture: drag it to move it, drag the orange corner to change its size.");
+            Slider("Width", 0.01, 1, 0.25, Percent, () => O.Width, v => Set(O with { Width = v }, "width"));
+            Slider("Height", 0.01, 1, 0.15, Percent, () => O.Height, v => Set(O with { Height = v }, "height"));
+            Slider("Strength", 0, 1, 0.5, Percent, () => O.Strength, v => Set(O with { Strength = v }, "strength"));
+            Tick("Squares instead of blur", () => O.Squares, v => Set(O with { Squares = v }));
+            Note("It stays in one place. If what you hide moves: split the bar on the time line with ✂ Split and move each part to its place.");
+        }
         else
         {
             Heading(kind == OverlayKind.Shape ? "Sticker" : kind == OverlayKind.Image ? "Picture / logo" : "Video on top");
-            Slider("Size", 0.02, 1, 0.3, Percent, () => O.Width, v => Set(O with { Width = v }, "width"));
+            Slider(O.CanStretch ? "Width" : "Size", 0.02, 1, 0.3, Percent, () => O.Width, v => Set(O with { Width = v }, "width"));
+            if (O.CanStretch) Slider("Height", 0.005, 1, 0.2, Percent, () => O.Height, v => Set(O with { Height = v }, "height"));
             if (kind == OverlayKind.Shape)
             {
-                var shapes = Enum.GetNames<ShapeKind>();
-                Choice("Shape", shapes, () => (int)O.Shape, i => Set(O with { Shape = (ShapeKind)i }));
+                var shapes = Enum.GetValues<ShapeKind>().Select(EditorTemplates.NameOf).ToArray();
+                Choice("Shape", shapes, () => (int)O.Shape, i => BeginInvoke(() => Set(O with { Shape = (ShapeKind)i, Height = EditorTemplates.Sticker((ShapeKind)i).Height })));
                 ColourButton("Colour", () => O.Colour, c => Set(O with { Colour = c }));
             }
             if (kind == OverlayKind.Video) Slider("Volume", 0, 2, 1, Percent, () => O.Volume, v => Set(O with { Volume = v }, "volume"));
         }
-        Slider("Opacity", 0.05, 1, 1, Percent, () => O.Opacity, v => Set(O with { Opacity = v }, "opacity"));
-        Slider("Fade in", 0, 3, 0, Sec, () => O.FadeIn, v => Set(O with { FadeIn = v }, "fadein"));
-        Slider("Fade out", 0, 3, 0, Sec, () => O.FadeOut, v => Set(O with { FadeOut = v }, "fadeout"));
+        if (kind != OverlayKind.Blur)
+        {
+            Slider("Opacity", 0.05, 1, 1, Percent, () => O.Opacity, v => Set(O with { Opacity = v }, "opacity"));
+            Slider("Fade in", 0, 3, 0, Sec, () => O.FadeIn, v => Set(O with { FadeIn = v }, "fadein"));
+            Slider("Fade out", 0, 3, 0, Sec, () => O.FadeOut, v => Set(O with { FadeOut = v }, "fadeout"));
+        }
         Heading("Place");
         var grid = new TableLayoutPanel { ColumnCount = 3, RowCount = 3, Width = 150, Height = 84, Margin = new Padding(3) };
         for (int i = 0; i < 9; i++)
