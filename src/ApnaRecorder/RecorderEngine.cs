@@ -114,8 +114,7 @@ public sealed class RecorderEngine : IDisposable
     private int _dropped, _repeated;
 
     /// <summary>Facts about the last recording, for finding out why something was slow. Stays on this PC.</summary>
-    public static string ReportPath => Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "ApnaRecorder", "last-recording.txt");
+    public static string ReportPath => Path.Combine(StorePackage.DataFolder, "last-recording.txt");
 
     /// <summary>How good the last recording was, in one sentence. Empty when nothing is known.</summary>
     public string Smoothness
@@ -169,7 +168,7 @@ public sealed class RecorderEngine : IDisposable
         var tests = Ffmpeg.TakeTestNotes().TrimEnd();
         Report(tests.Length > 0 ? "Tests before the start:\n" + tests : "Tests before the start: none, everything known from the recording before");
         Report("Pointer: " + (!s.RecordCursor ? "off" : $"{s.Pointer.Shape} {s.Pointer.Percent} %, {(s.EvenPointer ? "painted evenly by ApnaRecorder" : "PAINTED BY THE CAPTURE (uneven), the pointer filter did not work")}{(CaptureCommand.PointerInPicture ? "; Desktop Duplication is avoided, Windows paints its pointer into it" : "")}"));
-        Report($"ApnaRecorder {MainForm.Version}");
+        Report($"ApnaRecorder {MainForm.Version}{(StorePackage.IsStore ? " (Microsoft Store)" : "")}");
         Report($"Video: {w}x{h}, {s.Fps} fps, {s.Quality}; webcam {(s.WebcamEnabled ? $"{s.WebcamLook.Shape}, background {s.WebcamLook.Background}" : "off")}");
     }
 
