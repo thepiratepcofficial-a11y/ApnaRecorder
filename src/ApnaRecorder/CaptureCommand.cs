@@ -46,7 +46,8 @@ public static class CaptureCommand
         bool oneMonitor = s.Kind is CaptureKind.Monitor or CaptureKind.Region;
         if (oneMonitor && s.MonitorIndex >= 0)
         {
-            if (Ffmpeg.AcceptsGpuFrames(s.Encoder!) && !s.WebcamEnabled) list.Add(CaptureMethod.GpuDirect);
+            // The pointer can only be painted in normal memory.
+            if (Ffmpeg.AcceptsGpuFrames(s.Encoder!) && !s.WebcamEnabled && !(s.RecordCursor && s.EvenPointer)) list.Add(CaptureMethod.GpuDirect);
             list.Add(CaptureMethod.GpuCopy);
         }
         if (win11 && s.Kind != CaptureKind.AllMonitors) list.Add(CaptureMethod.WgcCopy);
@@ -83,6 +84,9 @@ public static class CaptureCommand
         AppendScreenInput(sb, s, method, w, h, inSource ? $",{FirstFrameClock},{onGpu}".TrimEnd(',') : "");
         string chain = inSource ? after : $"{FirstFrameClock},{onGpu}{after}";
 
+        // Last step, above the webcam, so the pointer is never hidden. It also makes the frame rate constant.
+        string pointer = s.RecordCursor && s.EvenPointer ? "," + Pointers.Filter(s, method) : "";
+
         if (webcam)
         {
             var cam = WebcamBox(s);
@@ -90,11 +94,11 @@ public static class CaptureCommand
                       $"-framerate {CameraPipe.Rate(s.Fps)} -i \\\\.\\pipe\\{s.WebcamPipeName} ");
             sb.Append($"-filter_complex \"[0:v]{chain}[bg];" +
                       $"[1:v]setsar=1,format=yuva420p[cam];" +
-                      $"[bg][cam]overlay={cam.X}:{cam.Y}:format=yuv420:eof_action=repeat,format={pix}[v]\" -map \"[v]\" ");
+                      $"[bg][cam]overlay={cam.X}:{cam.Y}:format=yuv420:eof_action=repeat,format={pix}{pointer}[v]\" -map \"[v]\" ");
         }
         else
         {
-            sb.Append($"-vf \"{chain}\" ");
+            sb.Append($"-vf \"{chain}{pointer}\" ");
         }
 
         // Constant frame rate: small timing jitter of single frames is evened out.
@@ -122,7 +126,7 @@ public static class CaptureCommand
     private static void AppendScreenInput(StringBuilder sb, RecordingSettings s, CaptureMethod method, int w, int h, string sourceFilter)
     {
         var inv = CultureInfo.InvariantCulture;
-        int cursor = s.RecordCursor ? 1 : 0;
+        int cursor = s.RecordCursor && !s.EvenPointer ? 1 : 0; // otherwise there would be two
         string adapter = s.MonitorAdapter >= 0 ? $"adapter={s.MonitorAdapter}:" : "";
         int areaW = Even(s.Area.Width), areaH = Even(s.Area.Height);
         switch (method)
@@ -187,6 +191,7 @@ public static class CaptureCommand
         var (w, h) = TargetSize(s);
         int camW = Math.Min(Even(s.WebcamMedium ? Math.Clamp(w / 7, 200, 540) : Math.Clamp(w / 10, 144, 384)), Even(w));
         int camH = Math.Min(Even(camW * 9 / 16), Even(h));
+        if (s.WebcamLook.IsEqualSided) camW = camH = Math.Min(Even(camW * 3 / 4), Even(h)); // about as much area as the wide picture
         return new Rectangle(Even(Math.Max(0, w - camW - 16)), Even(Math.Max(0, h - camH - 16)), camW, camH);
     }
 
