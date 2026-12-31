@@ -176,6 +176,10 @@ public sealed class CameraFeed : IDisposable
     private int _nextRaw, _nextFinished;
     private readonly Size _rawSize;
     private readonly int _reduce;
+    // Cameras give wide pictures. For a circle or square a wide picture is read and its middle is used.
+    private readonly Size _wide;
+    private readonly byte[]? _wideBuffer;
+    private CameraOutline? _outline;
 
     // The background effect runs on a thread of its own and always takes the newest picture: if the PC
     // is too slow for every picture some are left out, but none can queue up and arrive late.
@@ -245,8 +249,10 @@ public sealed class CameraFeed : IDisposable
         _look = look ?? CameraLook.Original;
         _fps = fps;
         // Persons are found more reliably in a bigger picture, so a small one is read larger and reduced at the end.
-        _reduce = (PersonMask.Width + size.Width - 1) / size.Width;
-        _rawSize = new Size(size.Width * _reduce, size.Height * _reduce);
+        _wide = _look.IsEqualSided ? new Size(CaptureCommand.Even(size.Height * 16 / 9 + 1), size.Height) : size;
+        if (_wide != size) _wideBuffer = new byte[_wide.Width * _wide.Height * 4];
+        _reduce = (PersonMask.Width + _wide.Width - 1) / _wide.Width;
+        _rawSize = new Size(_wide.Width * _reduce, _wide.Height * _reduce);
         static byte[][] Buffers(Size s) => Enumerable.Range(0, 6).Select(_ => new byte[s.Width * s.Height * 4]).ToArray();
         _raw = Buffers(_rawSize);
         _finished = Buffers(size);
@@ -313,8 +319,9 @@ public sealed class CameraFeed : IDisposable
         {
             StartInfo = Ffmpeg.StartInfo(_ffmpeg,
                 $"-hide_banner -loglevel error -nostdin -fflags nobuffer -flags low_delay -threads 1 -rtbufsize 64M -f dshow {options}-i video={Ffmpeg.Quote(Device.DirectShowId!)} " +
-                $"-an -vf scale={_rawSize.Width}:{_rawSize.Height}:force_original_aspect_ratio=decrease:flags=bilinear," +
-                $"pad={_rawSize.Width}:{_rawSize.Height}:(ow-iw)/2:(oh-ih)/2,setsar=1,format=bgra -fps_mode passthrough -f rawvideo pipe:1")
+                $"-an -vf scale={_rawSize.Width}:{_rawSize.Height}:force_original_aspect_ratio={(_look.HasOutline ? "increase" : "decrease")}:flags=bilinear," +
+                // An outline has no place for black bars, so there the picture is cut to fit.
+                $"{(_look.HasOutline ? $"crop={_rawSize.Width}:{_rawSize.Height}" : $"pad={_rawSize.Width}:{_rawSize.Height}:(ow-iw)/2:(oh-ih)/2")},setsar=1,format=bgra -fps_mode passthrough -f rawvideo pipe:1")
         };
         var log = new System.Text.StringBuilder();
         process.ErrorDataReceived += (_, e) => { if (e.Data != null) lock (log) if (log.Length < 2000) log.AppendLine(e.Data); };
@@ -413,7 +420,16 @@ public sealed class CameraFeed : IDisposable
         lock (_finished) // the background may just have been switched on or off
         {
             picture = _finished[_nextFinished++ % _finished.Length];
-            Reduce(large, picture, Size, _reduce);
+            Reduce(large, _wideBuffer ?? picture, _wide, _reduce);
+            if (_wideBuffer != null) // the middle part
+                for (int y = 0, left = (_wide.Width - Size.Width) / 2 * 4; y < Size.Height; y++)
+                    Buffer.BlockCopy(_wideBuffer, y * _wide.Width * 4 + left, picture, y * Size.Width * 4, Size.Width * 4);
+            var look = _look;
+            if (look.HasOutline)
+            {
+                if (_outline == null || !_outline.Look.SameOutline(look)) _outline = new CameraOutline(look, Size);
+                _outline.Apply(picture);
+            }
             Remember(picture);
             _latest = picture;
         }
