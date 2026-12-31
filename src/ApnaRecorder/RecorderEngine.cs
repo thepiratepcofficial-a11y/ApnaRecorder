@@ -167,6 +167,12 @@ public sealed class RecorderEngine : IDisposable
         Report($"Capture: {CaptureMethodName}, encoder {Ffmpeg.FriendlyEncoderName(s.Encoder!)}");
         var tests = Ffmpeg.TakeTestNotes().TrimEnd();
         Report(tests.Length > 0 ? "Tests before the start:\n" + tests : "Tests before the start: none, everything known from the recording before");
+        if (ClickedUtc is { } click && _current?.FirstFrameUtc is { } first)
+        {
+            double Since(DateTime? to, DateTime from) => ((to ?? from) - from).TotalSeconds;
+            Report($"Start: countdown {Since(CountdownUtc, click):0.0} s after the click, it took {Since(CountdownEndUtc, CountdownUtc ?? click):0.0} s, first picture {Since(first, CountdownEndUtc ?? click):0.0} s after it. " +
+                   $"Click to recording: {Since(first, click):0.0} s");
+        }
         Report("Pointer: " + (!s.RecordCursor ? "off" : $"{s.Pointer.Shape} {s.Pointer.Percent} %, {(s.EvenPointer ? "painted evenly by ApnaRecorder" : "PAINTED BY THE CAPTURE (uneven), the pointer filter did not work")}{(CaptureCommand.PointerInPicture ? "; Desktop Duplication is avoided, Windows paints its pointer into it" : "")}"));
         Report($"ApnaRecorder {MainForm.Version}{(StorePackage.IsStore ? " (Microsoft Store)" : "")}");
         Report($"Video: {w}x{h}, {s.Fps} fps, {s.Quality}; webcam {(s.WebcamEnabled ? $"{s.WebcamLook.Shape}, background {s.WebcamLook.Background}" : "off")}");
@@ -184,31 +190,37 @@ public sealed class RecorderEngine : IDisposable
 
     public RecorderEngine(string ffmpegPath) => _ffmpegPath = ffmpegPath;
 
-    /// <param name="ready">Called when everything is prepared, directly before the capture starts (countdown).
-    /// It stops the start with an <see cref="OperationCanceledException"/>.</param>
-    public async Task StartAsync(RecordingSettings settings, Func<Task>? ready = null)
+    /// <summary>The user pressed Start / the countdown appeared / it was over. For the report.</summary>
+    public DateTime? ClickedUtc { get; set; }
+    public DateTime? CountdownUtc { get; set; }
+    public DateTime? CountdownEndUtc { get; set; }
+
+    /// <param name="ready">Shows the countdown. Gets the tests (normally finished, because they were made in the background before) and the
+    /// start of the webcam. It stops the start with an <see cref="OperationCanceledException"/>.</param>
+    public async Task StartAsync(RecordingSettings settings, Func<Task, Task, Task>? ready = null)
     {
         if (IsRecording) throw new InvalidOperationException("Already recording.");
         _settings = settings;
-        settings.Encoder ??= await Ffmpeg.ProbeEncoderAsync(_ffmpegPath)
-            ?? throw new InvalidOperationException(
-                "No H.264 encoder worked on this PC. Please check that FFmpeg is the bundled LGPL build.");
 
         // "All monitors" on a PC with one monitor is the same as that monitor - and much faster.
         if (settings.Kind == CaptureKind.AllMonitors && Screen.AllScreens.Length == 1)
             settings.Kind = CaptureKind.Monitor;
 
+        // The webcam needs a few seconds to wake up. It does that during the countdown.
+        Task<bool> camera = Task.FromResult(true);
         IsWebcamOn = settings.WebcamEnabled = settings.WebcamEnabled && settings.Webcam != null;
         if (IsWebcamOn)
         {
             StartCamera();
-            // Give the camera a moment, so it is there from the first second. But never wait for it longer.
-            if (!await _camera!.WaitForPictureAsync(TimeSpan.FromSeconds(5)))
-                Warning = _cameraWarning = "Recording runs WITHOUT the webcam. " + Cameras.ProblemText(_camera.Error) +
-                          " It appears by itself as soon as it works.";
+            camera = WaitForCameraAsync(_camera!);
         }
-        _method = await Ffmpeg.FindCaptureMethodAsync(_ffmpegPath, settings);
-        if (ready != null) await ready();
+        var tests = FindEncoderAndMethodAsync(settings);
+        if (ready != null) await ready(tests, camera);
+        await tests;
+        // It should be there from the first second. But the recording never waits long for it.
+        if (IsWebcamOn && !await camera)
+            Warning = _cameraWarning = "Recording runs WITHOUT the webcam. " + Cameras.ProblemText(_camera!.Error) +
+                      " It appears by itself as soon as it works.";
 
         Directory.CreateDirectory(settings.OutputFolder);
         _sessionFolder = Path.Combine(settings.OutputFolder, ".apna-temp",
@@ -219,28 +231,29 @@ public sealed class RecorderEngine : IDisposable
         _elapsedBeforeCurrentSegment = TimeSpan.Zero;
         IsZoomed = false;
 
-        try
+        async Task CaptureAsync(double seconds)
         {
             StartSegment();
-            await WaitForFirstFrameAsync();
-        }
-        catch when (IsWebcamOn)
-        {
-            // Whatever went wrong: the recording is more important than the webcam.
-            AbortSegment();
-            DropWebcam();
-            try
-            {
-                _method = await Ffmpeg.FindCaptureMethodAsync(_ffmpegPath, settings);
-                StartSegment();
-                await WaitForFirstFrameAsync();
-            }
+            try { await WaitForFirstFrameAsync(seconds); }
             catch { AbortSegment(); throw; }
         }
+        try { await CaptureAsync(6); }
         catch
         {
-            AbortSegment();
-            throw;
+            // Something is not as it was when it was tested (new driver, graphics chip in use, ...): test everything again.
+            Ffmpeg.NoteText("the capture did not start with the known settings, everything is tested again");
+            Ffmpeg.ForgetCaptureMethods();
+            StartCache.Forget("encoder");
+            settings.Encoder = null;
+            await FindEncoderAndMethodAsync(settings);
+            try { await CaptureAsync(10); }
+            catch when (IsWebcamOn)
+            {
+                // Whatever went wrong: the recording is more important than the webcam.
+                DropWebcam();
+                await FindEncoderAndMethodAsync(settings);
+                await CaptureAsync(10);
+            }
         }
         IsRecording = true;
         IsPaused = false;
@@ -248,16 +261,32 @@ public sealed class RecorderEngine : IDisposable
         SaveReport(); // something is there even when the recording is never finished
     }
 
+    private async Task FindEncoderAndMethodAsync(RecordingSettings settings)
+    {
+        settings.Encoder ??= await Ffmpeg.ProbeEncoderAsync(_ffmpegPath)
+            ?? throw new InvalidOperationException(
+                "No H.264 encoder worked on this PC. Please check that FFmpeg is the bundled LGPL build.");
+        _method = await Ffmpeg.FindCaptureMethodAsync(_ffmpegPath, settings);
+    }
+
+    private static async Task<bool> WaitForCameraAsync(CameraFeed camera)
+    {
+        var watch = Stopwatch.StartNew();
+        bool works = await camera.WaitForPictureAsync(TimeSpan.FromSeconds(5));
+        Ffmpeg.NoteText($"webcam: {(works ? "gives a picture" : "no picture yet")}, {watch.Elapsed.TotalSeconds:0.0} s");
+        return works;
+    }
+
     /// <summary>Waits until a picture really arrives, so the timer never runs over an empty recording.</summary>
-    private async Task WaitForFirstFrameAsync()
+    private async Task WaitForFirstFrameAsync(double limit)
     {
         var segment = _current!;
         var process = _videoProcess!;
-        for (int i = 0; i < 100 && segment.FirstFrameUtc == null; i++) // up to 10 seconds
+        for (int i = 0; segment.FirstFrameUtc == null; i++)
         {
-            if (process.HasExited)
+            if (process.HasExited || i >= limit * 20)
                 throw new InvalidOperationException("Recording could not start.\n\n" + Tail(LogText()));
-            await Task.Delay(100);
+            await Task.Delay(50);
         }
         // With a webcam also check that the mixed picture really arrives in the file.
         for (int i = 0; i < 80 && segment.Camera != null && _videoSeconds <= 0; i++)
