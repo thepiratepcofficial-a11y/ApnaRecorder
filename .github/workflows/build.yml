@@ -251,3 +251,51 @@ jobs:
           gh release create ${{ github.ref_name }} installer/Output/${{ env.SETUP }} ApnaRecorder-windows-x64.zip
           --title "ApnaRecorder ${{ github.ref_name }}"
           --notes "Free and open-source HD screen recorder for Windows. Download ${{ env.SETUP }} and install. No licence key, no ads, no tracking."
+
+      # ---- Microsoft Store package. Last, so a problem here never stops the installer or a release. See docs/MICROSOFT-STORE.md.
+      - name: Build the Microsoft Store package and a test package
+        shell: pwsh
+        env:
+          # Optional repository variables; without them store/identity.json is used.
+          STORE_IDENTITY_NAME: ${{ vars.STORE_IDENTITY_NAME }}
+          STORE_PUBLISHER: ${{ vars.STORE_PUBLISHER }}
+          STORE_PUBLISHER_NAME: ${{ vars.STORE_PUBLISHER_NAME }}
+          STORE_DISPLAY_NAME: ${{ vars.STORE_DISPLAY_NAME }}
+        run: |
+          ./scripts/build-msix.ps1
+          ./scripts/build-msix.ps1 -Test
+
+      - name: Upload the Store package (this one goes to Partner Center)
+        uses: actions/upload-artifact@v4
+        with:
+          name: ApnaRecorder-Store-v${{ env.VERSION }}
+          path: installer/Output/store/ApnaRecorder-Store-v${{ env.VERSION }}.msix
+
+      - name: Upload the test package (only for a test on an own Windows 11 PC)
+        uses: actions/upload-artifact@v4
+        with:
+          name: ApnaRecorder-Store-TEST-v${{ env.VERSION }}
+          path: installer/Output/store/ApnaRecorder-Store-TEST-v${{ env.VERSION }}.msix
+
+      - name: Install the test package here and start it
+        shell: pwsh
+        continue-on-error: true
+        timeout-minutes: 5
+        run: |
+          Import-Module Appx -UseWindowsPowerShell -WarningAction SilentlyContinue
+          Add-AppxPackage -Path (Resolve-Path "installer/Output/store/ApnaRecorder-Store-TEST-v$env:VERSION.msix").Path -AllowUnsigned
+          $package = Get-AppxPackage -Name ApnaRecorder.StoreTest
+          if (-not $package) { throw "The package was not installed" }
+          "Installed: $($package.PackageFullName)"
+          $result = Join-Path $env:PUBLIC "apna-store-check.txt"
+          Remove-Item $result -ErrorAction SilentlyContinue
+          Invoke-CommandInDesktopPackage -PackageFamilyName $package.PackageFamilyName -AppId ApnaRecorder -Command (Join-Path $package.InstallLocation "ApnaRecorder.exe") -Args "--check $result"
+          for ($i = 0; $i -lt 60 -and -not (Test-Path $result); $i++) { Start-Sleep 1 }
+          Start-Sleep 1
+          $family, $data, $ffmpeg = Get-Content $result
+          "Package: $family", "Data folder: $data", "FFmpeg: $ffmpeg"
+          if ($family -ne $package.PackageFamilyName) { throw "The app does not know that it runs from a package" }
+          if (-not (Test-Path (Join-Path $data "check.txt"))) { throw "Other programs cannot see the files of the app" }
+          if ($ffmpeg -notlike "$($package.InstallLocation)*") { throw "ffmpeg.exe of the package was not found" }
+          Remove-AppxPackage $package.PackageFullName
+          "The Store package installs and starts."
