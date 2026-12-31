@@ -67,7 +67,7 @@ make -s -C openh264 -j"$JOBS" OS=mingw_nt ARCH=x86_64 \
 
 echo "== FFmpeg $FFMPEG_TAG"
 cd ffmpeg
-git checkout -q . && git apply "$ROOT"/scripts/ffmpeg-patches/*.patch
+git checkout -q . && git clean -fdq libavfilter && git apply "$ROOT"/scripts/ffmpeg-patches/*.patch
 export PKG_CONFIG_LIBDIR="$PREFIX/lib/pkgconfig"
 ./configure \
   --arch=x86_64 --target-os=mingw32 --cross-prefix=$HOST- \
@@ -85,9 +85,9 @@ export PKG_CONFIG_LIBDIR="$PREFIX/lib/pkgconfig"
   --enable-muxer=mp4,ipod,mov,mp3,wav,gif,null,rawvideo,pcm_s16le,segment,image2pipe,framemd5 \
   --enable-indev=lavfi,dshow,gdigrab \
   --enable-protocol=file,pipe \
-  --enable-filter=ddagrab,gfxcapture,scale_d3d11,hwdownload,hwupload,hwmap,scale,format,fps,crop,pad,setsar,setparams,setpts,settb,overlay,concat,trim,atrim,asetpts,zoompan,color,anullsrc,testsrc2,sine,aresample,aformat,anull,null,volume,adelay,amix,apad,split,asplit,xfade,fade,afade,lut3d,transpose,hflip,vflip,gblur,tpad,loop,atempo,afftdn,sidechaincompress,alimiter,palettegen,paletteuse,arnndn,asetnsamples,highpass,equalizer,agate,dynaudnorm,acompressor,pan,colorchannelmixer \
+  --enable-filter=ddagrab,gfxcapture,scale_d3d11,hwdownload,hwupload,hwmap,scale,format,fps,crop,pad,setsar,setparams,setpts,settb,overlay,concat,trim,atrim,asetpts,zoompan,color,anullsrc,testsrc2,sine,aresample,aformat,anull,null,volume,adelay,amix,apad,split,asplit,xfade,fade,afade,lut3d,transpose,hflip,vflip,gblur,tpad,loop,atempo,afftdn,sidechaincompress,alimiter,palettegen,paletteuse,arnndn,asetnsamples,highpass,equalizer,agate,dynaudnorm,acompressor,pan,colorchannelmixer,alphamerge,apnapointer \
   > configure.log 2>&1 || { tail -n 30 ffbuild/config.log; exit 1; }
-for need in DDAGRAB_FILTER GFXCAPTURE_FILTER SCALE_D3D11_FILTER ZOOMPAN_FILTER OVERLAY_FILTER H264_QSV_ENCODER H264_MF_ENCODER GIF_ENCODER DSHOW_INDEV XFADE_FILTER LUT3D_FILTER SIDECHAINCOMPRESS_FILTER AFFTDN_FILTER ARNNDN_FILTER DYNAUDNORM_FILTER; do
+for need in DDAGRAB_FILTER GFXCAPTURE_FILTER SCALE_D3D11_FILTER ZOOMPAN_FILTER OVERLAY_FILTER H264_QSV_ENCODER H264_MF_ENCODER GIF_ENCODER DSHOW_INDEV XFADE_FILTER LUT3D_FILTER SIDECHAINCOMPRESS_FILTER AFFTDN_FILTER ARNNDN_FILTER DYNAUDNORM_FILTER APNAPOINTER_FILTER ALPHAMERGE_FILTER; do
   grep -q "^CONFIG_$need=yes" ffbuild/config.mak || { echo "FFmpeg was configured without $need"; exit 1; }
 done
 make -j"$JOBS" ffmpeg.exe > make.log 2>&1 || { tail -n 30 make.log; exit 1; }
