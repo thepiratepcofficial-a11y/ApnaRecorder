@@ -73,10 +73,8 @@ public sealed class EditorGraph
             else if (over > 0 && c.Overlap > 0)
             {
                 over = Math.Min(over, n);
-                string kind = FilterName(s.Clips[c.Index].Transition);
-                string mixed = Name("x");
-                Filter($"[{all}][{part}]xfade=transition={kind}:duration={over / (double)fps:0.######}:offset={(length - over) / (double)fps:0.######}[{mixed}]");
-                (all, length) = (mixed, length - over + n);
+                all = Mix(all, part, s.Clips[c.Index].Transition, s.ShowsSameScene(c.Index), length, over, canvas, fps);
+                length = length - over + n;
             }
             else
             {
@@ -167,6 +165,64 @@ public sealed class EditorGraph
         string name = $"look{_looks.Count}.cube";
         look.WriteCube(Path.Combine(_folder, name));
         return _looks[look] = name;
+    }
+
+    /// <summary>
+    /// The last <paramref name="over"/> pictures of the first video and the first ones of the second run at the same time.
+    /// When a recording was only cut, both show the same screen, and a crossfade, wipe or circle between two equal
+    /// pictures cannot be seen. So there these kinds go through black, or get a bright line.
+    /// </summary>
+    private string Mix(string first, string second, Transition kind, bool same, int length, int over, Size canvas, int fps)
+    {
+        double at = (length - over) / (double)fps, seconds = over / (double)fps;
+        string result = Name("x");
+        if (same && over >= 4 && kind is (Transition.Circle or Transition.Grain))
+        {
+            int half = over / 2;
+            string begin = Name("m"), black = Name("m"), dark = Name("m"), rest = Name("m");
+            File.WriteAllBytes(Path.Combine(_folder, "black.yuv"), new byte[] { 16, 16, 16, 16, 128, 128 });
+            int input = Input($"-f rawvideo -pixel_format yuv420p -video_size 2x2 -framerate {fps} -i {Ffmpeg.Quote(Path.Combine(_folder, "black.yuv"))}");
+            // Without the same colour marks FFmpeg would convert the colours of the real picture.
+            Filter($"[{input}:v:0]setparams=range=tv:colorspace={Matrix(_state)},scale={canvas.Width}:{canvas.Height},setsar=1,tpad=stop={over}:stop_mode=clone,trim=end_frame={over},setpts=PTS-STARTPTS[{black}]");
+            Filter($"[{first}]trim=end_frame={length - over + half}[{begin}]");
+            Filter($"[{begin}][{black}]xfade=transition={(kind == Transition.Circle ? "circleclose" : "dissolve")}:duration={half / (double)fps:0.######}:offset={at:0.######},format=yuv420p[{dark}]");
+            Filter($"[{second}]trim=start_frame={half},setpts=PTS-STARTPTS[{rest}]");
+            Filter($"[{dark}][{rest}]xfade=transition={FilterName(kind)}:duration={(over - half) / (double)fps:0.######}:offset={at + half / (double)fps:0.######},format=yuv420p[{result}]");
+            return result;
+        }
+        Filter($"[{first}][{second}]xfade=transition={FilterName(kind)}:duration={seconds:0.######}:offset={at:0.######},format=yuv420p[{result}]");
+        if (!same || over < 4) return result;
+
+        string marked = Name("x"), sign = Name("m");
+        if (kind == Transition.Dissolve) // gets darker for a moment
+        {
+            string file = Path.Combine(_folder, "shade.raw");
+            File.WriteAllBytes(file, new byte[] { 0, 0, 0, 150, 0, 0, 0, 150, 0, 0, 0, 150, 0, 0, 0, 150 });
+            int input = Input($"-f rawvideo -pixel_format bgra -video_size 2x2 -framerate {fps} -i {Ffmpeg.Quote(file)}");
+            Filter($"[{input}:v:0]scale={canvas.Width}:{canvas.Height}:flags=neighbor,setsar=1,format=yuva420p,tpad=stop={over}:stop_mode=clone,trim=end_frame={over},setpts=PTS-STARTPTS,fade=t=in:st=0:d={seconds / 2:0.######}:alpha=1,fade=t=out:st={seconds / 2:0.######}:d={seconds / 2:0.######}:alpha=1,setpts=PTS+{at:0.######}/TB[{sign}]");
+            Filter($"[{result}][{sign}]overlay=0:0:format=yuv420:eof_action=pass[{marked}]");
+            return marked;
+        }
+        if (kind is Transition.Wipe or Transition.WipeRight) // a bright line with a shadow runs over the picture
+        {
+            int w = CaptureCommand.Even(Math.Max(12, canvas.Width / 14));
+            var line = new byte[w * 2 * 4];
+            for (int x = 0; x < w; x++)
+            {
+                double d = Math.Abs(x + 0.5 - w / 2.0) / (w / 2.0); // 0 in the middle
+                byte light = (byte)(d < 0.22 ? 255 : 0), alpha = (byte)(d < 0.22 ? 255 : 150 * (1 - d) / 0.78);
+                for (int y = 0; y < 2; y++) { int i = (y * w + x) * 4; line[i] = line[i + 1] = line[i + 2] = light; line[i + 3] = alpha; }
+            }
+            string file = $"line{w}.raw";
+            File.WriteAllBytes(Path.Combine(_folder, file), line);
+            int input = Input($"-f rawvideo -pixel_format bgra -video_size {w}x2 -framerate {fps} -i {Ffmpeg.Quote(Path.Combine(_folder, file))}");
+            Filter($"[{input}:v:0]scale={w}:{canvas.Height}:flags=neighbor,setsar=1,format=yuva420p[{sign}]");
+            string part = string.Create(Inv, $"(t-{at:0.######})/{seconds:0.######}");
+            string place = kind == Transition.Wipe ? $"W*(1-{part})-w/2" : $"W*{part}-w/2";
+            Filter($"[{result}][{sign}]overlay=x='{place}':y=0:format=yuv420:eof_action=repeat:enable='between(t,{at - 0.001:0.####},{at + seconds - 0.5 / fps:0.####})'[{marked}]");
+            return marked;
+        }
+        return result;
     }
 
     public static string FilterName(Transition kind) => kind switch
