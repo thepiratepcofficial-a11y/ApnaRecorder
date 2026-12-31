@@ -45,11 +45,15 @@ public static class SmoothnessTest
         return results;
     }
 
-    /// <summary>Most frames wins; when it is nearly equal, the one that leaves the CPU alone wins.</summary>
+    /// <summary>
+    /// Most frames wins; when it is nearly equal, the one that leaves the CPU alone wins. But Windows Graphics Capture
+    /// never has a second mouse pointer in the picture, so another way must be clearly better.
+    /// </summary>
     public static Result? Best(List<Result> results)
     {
         if (results.Count == 0) return null;
-        double top = results.Max(r => r.UniquePercent);
+        double top = results.Max(r => r.UniquePercent), light = results.Min(r => r.CpuPercent);
+        if (results.Find(r => r.Method == CaptureMethod.WgcCopy) is { } clean && clean.UniquePercent >= top - 4 && clean.CpuPercent <= light + 12) return clean;
         return results.Where(r => r.UniquePercent >= top - 4).OrderBy(r => r.CpuPercent).First();
     }
 
