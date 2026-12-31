@@ -246,10 +246,10 @@ public static class Ffmpeg
         await CheckPointerAsync(ffmpegPath, s);
         var candidates = CaptureCommand.Candidates(s);
         // Winner of the smoothness test goes first, but only among the light methods.
-        if (s.PreferredMethod is CaptureMethod.GpuDirect or CaptureMethod.GpuCopy or CaptureMethod.WgcCopy && candidates.Remove(s.PreferredMethod))
+        if (candidates.Contains(s.PreferredMethod) && s.PreferredMethod is (CaptureMethod.GpuDirect or CaptureMethod.GpuCopy or CaptureMethod.WgcCopy) && candidates.Remove(s.PreferredMethod))
             candidates.Insert(0, s.PreferredMethod);
         var (w, h) = CaptureCommand.TargetSize(s);
-        var key = $"{s.Encoder}|{s.Kind}|{s.MonitorAdapter}|{s.MonitorIndex}|{s.Area}|{w}x{h}|{s.WebcamEnabled}|{s.PreferredMethod}|{s.RecordCursor && s.EvenPointer}";
+        var key = $"{s.Encoder}|{s.Kind}|{s.MonitorAdapter}|{s.MonitorIndex}|{s.Area}|{w}x{h}|{s.WebcamEnabled}|{s.PreferredMethod}|{s.RecordCursor && s.EvenPointer}|{CaptureCommand.PointerInPicture}";
         if (s.Kind != CaptureKind.Window && WorkingMethods.TryGetValue(key, out var known)) return known;
         foreach (var method in candidates)
         {
