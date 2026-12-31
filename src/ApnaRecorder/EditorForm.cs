@@ -13,9 +13,9 @@ public sealed class EditorForm : Form
     private readonly EditProject _project = new();
     private readonly EditorPreview _preview;
     private readonly PreviewScreen _screen = new() { Dock = DockStyle.Fill };
-    private readonly TimelineView _timeline = new() { Dock = DockStyle.Bottom, Height = 170 };
+    private readonly ScrubBar _scrub = new() { Dock = DockStyle.Bottom, Height = 40 };
+    private readonly TimelineView _timeline = new() { Dock = DockStyle.Bottom, Height = 190 };
     private readonly EditorPanel _panel;
-    private readonly Label _time = new() { AutoSize = true, Font = new Font("Consolas", 11, FontStyle.Bold), ForeColor = EditorUi.Text, Margin = new Padding(6, 9, 8, 0) };
     private readonly Label _status = new() { Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleLeft, ForeColor = EditorUi.Dim, AutoEllipsis = true };
     private readonly ProgressBar _progress = new() { Dock = DockStyle.Right, Width = 220, Maximum = 1000, Visible = false };
     private readonly Button _cancel, _play, _split, _delete, _freeze, _remove, _keep, _undo, _redo, _voice, _group, _ungroup;
@@ -29,7 +29,7 @@ public sealed class EditorForm : Form
     private AudioTrackRecorder? _voiceRecorder;
     private string _voiceFile = "";
     private double _voiceStart;
-    private bool _voiceWaiting;
+    private bool _voiceWaiting, _resumeAfterScrub;
 
     /// <summary>The finished file, so the main window can refresh its list.</summary>
     public event Action<string>? Exported;
@@ -62,13 +62,12 @@ public sealed class EditorForm : Form
         }
         _play = Tool("▶ Play", "Play or pause (space bar)", TogglePlay, EditorUi.Accent);
         _play.Width = 92;
-        _tools.Controls.Add(_time);
         _voice = Tool("■ Stop voice", "End the voice recording", ToggleVoice, Color.FromArgb(190, 32, 32));
         _voice.Visible = false;
         _split = Tool("✂ Split", "Cut at the red line (S)", Split);
         _delete = Tool("🗑 Delete", "Delete what is selected (Del)", Delete);
         _freeze = Tool("❄ Freeze", "Let the picture stand still for 2 seconds at the red line", () => _project.FreezeAt(_timeline.Position, 2));
-        Tool("[ From", "Selected part begins at the red line (I). Or drag on the time scale.", () => MarkRange(start: true));
+        Tool("[ From", "Selected part begins at the red line (I). Or drag in the strip at the top of the time line.", () => MarkRange(start: true));
         Tool("To ]", "Selected part ends at the red line (O)", () => MarkRange(start: false));
         _remove = Tool("Cut part", "Remove the selected part", () => EditRange(_project.Remove));
         _keep = Tool("Keep part", "Keep only the selected part", () => EditRange(_project.Keep));
@@ -108,6 +107,7 @@ public sealed class EditorForm : Form
 
         // The last one added is placed first: status line, time line, tools, then library and settings beside the picture.
         Controls.Add(_screen);
+        Controls.Add(_scrub); // directly below the picture
         Controls.Add(_library);
         Controls.Add(_panel);
         Controls.Add(_tools);
@@ -124,9 +124,23 @@ public sealed class EditorForm : Form
             if (!_preview.IsPlaying) return;
             _timeline.SetPosition(time, follow: true);
             ShowTime();
+            // Paint at once and together. Windows would paint only when nothing else is to do, and then the red line sticks and jumps.
+            _screen.Update();
+            _scrub.Update();
+            _timeline.Update();
+        };
+        _scrub.PlayClicked += TogglePlay;
+        _scrub.Moved += (time, done) =>
+        {
+            if (_preview.IsPlaying) { _resumeAfterScrub = true; _preview.Stop(); }
+            _timeline.SetPosition(time, follow: true);
+            ShowFrame();
+            if (!done) return;
+            if (_resumeAfterScrub && time < _project.Length - 0.1) TogglePlay();
+            _resumeAfterScrub = false;
         };
         _preview.Started += VoiceStarted;
-        _preview.Stopped += () => { _screen.Playing = false; _play.Text = "▶ Play"; FinishVoice(); };
+        _preview.Stopped += () => { _screen.Playing = false; ShowPlaying(false); FinishVoice(); };
         _timeline.Moved += t => { _preview.Stop(); ShowFrame(); };
         _timeline.RangeChanged += UpdateButtons;
         _timeline.SelectionChanged += () => { ShowSelection(); UpdateButtons(); if (_timeline.Selected.Kind == PickKind.Join) _library.Open(LibraryPanel.TransitionPage); };
@@ -156,7 +170,7 @@ public sealed class EditorForm : Form
             _resized.Stop();
             if (!SizeChangedNow()) return;
             if (_preview.IsPlaying) _preview.Play(_project.State, _timeline.Position); else ShowFrame();
-            if (_preview.IsPlaying) _play.Text = "❚❚ Pause";
+            if (_preview.IsPlaying) ShowPlaying(true);
         };
         FormClosing += OnClosing;
         Load += (_, _) =>
@@ -326,7 +340,7 @@ public sealed class EditorForm : Form
         SizeChangedNow();
         _timeline.SetPosition(from, follow: true);
         _preview.Play(state, from, until: to);
-        _play.Text = "❚❚ Pause";
+        ShowPlaying(true);
     }
 
     private async Task UseTemplateAsync(EditorTemplates.Template template, double? time, PointF? place)
@@ -497,7 +511,7 @@ public sealed class EditorForm : Form
         _voice.Visible = true;
         _status.Text = "Get ready...";
         _preview.Play(_project.State, _voiceStart, sound: false); // silent, or the microphone would record the video too
-        _play.Text = "❚❚ Pause";
+        ShowPlaying(true);
     }
 
     private void VoiceStarted()
@@ -621,12 +635,15 @@ public sealed class EditorForm : Form
         SizeChangedNow();
         double from = _timeline.Position >= _project.Length - 0.1 ? 0 : _timeline.Position;
         _preview.Play(_project.State, from);
-        _play.Text = "❚❚ Pause";
+        ShowPlaying(true);
     }
+
+    private void ShowPlaying(bool playing) { _play.Text = playing ? "❚❚ Pause" : "▶ Play"; _scrub.SetPlaying(playing); }
 
     private void RefreshAll()
     {
         _timeline.Load(_project.State);
+        _scrub.SetVideo(_project.Length, Enumerable.Range(1, Math.Max(0, _project.Clips.Count - 1)).Select(_project.State.StartOf));
         // The time line grows with its lanes, but never over the picture.
         int height = Math.Clamp(_timeline.WantedHeight, 110 * DeviceDpi / 96, Math.Max(120, ClientSize.Height * 2 / 5));
         if (_timeline.Height != height) _timeline.Height = height;
@@ -653,7 +670,7 @@ public sealed class EditorForm : Form
         ShowTime();
     }
 
-    private void ShowTime() => _time.Text = $"{Time(_timeline.Position)} / {Time(_project.Length)}";
+    private void ShowTime() => _scrub.SetPosition(_timeline.Position);
 
     private void UpdateButtons()
     {
