@@ -53,6 +53,12 @@ no pixel work on the CPU.
   avoids Desktop Duplication from the next recording on. After the first picture of every part, `ScreenRefresh` makes
   Windows paint the whole screen once more (not needed with Windows Graphics Capture).
 
+### Microsoft Store package (`StorePackage.cs`, `scripts/build-msix.ps1`)
+
+- The same published files as in the installer, packed as MSIX with full trust. Windows would redirect new files in AppData to a place that
+  Notepad cannot see, so inside a package `StorePackage.DataFolder` is the LocalState folder of the package.
+- `ApnaRecorder.exe --check <file>` writes package name, data folder and FFmpeg path. The build installs the test package and reads them.
+
 ### Start of a recording (`Countdown.cs`)
 
 - `RecorderEngine.StartAsync(settings, ready)`: camera and capture method are prepared first, then `ready` minimizes the
