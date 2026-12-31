@@ -25,7 +25,7 @@ public sealed record PointerLook(PointerShape Shape, Color Colour, int Percent, 
 public static class Pointers
 {
     /// <summary>The filter reads the picture from here; FFmpeg is started in this folder.</summary>
-    public static string Folder { get; } = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "ApnaRecorder");
+    public static string Folder { get; } = StorePackage.DataFolder;
 
     [DllImport("shcore.dll")] private static extern int GetDpiForMonitor(IntPtr monitor, int type, out uint x, out uint y);
 
