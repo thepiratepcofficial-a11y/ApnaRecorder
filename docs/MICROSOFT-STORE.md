@@ -5,17 +5,16 @@ Store version should also run on PCs with Smart App Control. The normal installe
 
 | Artifact on GitHub Actions | For |
 |---|---|
-| `ApnaRecorder-Store-v0.7.3` | **Partner Center.** Unzip the artifact and upload the `.msix` inside. It cannot be installed directly, because it is not signed yet. |
-| `ApnaRecorder-Store-TEST-v0.7.3` | A test on an own Windows 11 PC, see below. Never upload this one. |
+| `ApnaRecorder-Store-v0.7.4` | **Partner Center.** Unzip the artifact and upload the `.msix` inside. It cannot be installed directly, because it is not signed yet. |
+| `ApnaRecorder-Store-TEST-v0.7.4` | A test on an own Windows 11 PC, see below. Never upload this one. |
 
 ## Identity and name
 
 `store/identity.json` has the values from Partner Center (Product identity). Repository variables on GitHub come first when they are set:
 `STORE_IDENTITY_NAME`, `STORE_PUBLISHER`, `STORE_PUBLISHER_NAME`, `STORE_DISPLAY_NAME`.
 
-**`DisplayName` must be exactly a name that is reserved in Partner Center** (Product management > Manage app names), with the same capitals and spaces.
-It now says `ApnaRecorder`. If only a longer name is reserved, either reserve `ApnaRecorder` too (best, it is the name in the Start menu), or write the
-long name into `store/identity.json`.
+`DisplayName` must be exactly the name that is reserved in Partner Center (Product management > Manage app names), with the same capitals and
+spaces: `ApnaRecorder | Screen Recorder, Video Editor with Cam`.
 
 ## Version
 
@@ -23,11 +22,11 @@ The Store does not accept a version that starts with 0, and the fourth number mu
 
 | ApnaRecorder | Package |
 |---|---|
-| 0.7.3 | 1.7.3.0 |
+| 0.7.4 | 1.7.4.0 |
 | 0.8.0 | 1.8.0.0 |
 | 1.0.0 | 2.0.0.0 |
 
-The app itself still shows 0.7.3. Every upload needs a higher version than the last one.
+The app itself still shows 0.7.4. Every upload needs a higher version than the last one.
 
 ## Test on an own PC (Windows 11)
 
@@ -35,7 +34,7 @@ The app itself still shows 0.7.3. Every upload needs a higher version than the l
 2. Right-click Start > **Terminal (Admin)**, go to the folder and run:
 
    ```powershell
-   Add-AppxPackage -Path .\ApnaRecorder-Store-TEST-v0.7.3.msix -AllowUnsigned
+   Add-AppxPackage -Path .\ApnaRecorder-Store-TEST-v0.7.4.msix -AllowUnsigned
    ```
 
 3. Start **ApnaRecorder (Store test)** from the Start menu. It can be installed next to the normal version.
@@ -50,7 +49,7 @@ the first version in Partner Center for a **private audience** (Pricing and avai
 
 ## Upload
 
-1. Partner Center > the app > Start submission > **Packages**: upload `ApnaRecorder-Store-v0.7.3.msix`.
+1. Partner Center > the app > Start submission > **Packages**: upload `ApnaRecorder-Store-v0.7.4.msix`.
 2. **Properties**: category Photo & video or Utilities & tools. Personal information: **Yes**, because the app can use camera and microphone.
    Privacy policy: `https://github.com/thepiratepcofficial-a11y/ApnaRecorder/blob/main/docs/PRIVACY.md`
 3. **Store listing**: description and at least one screenshot of the real app. Icons are ready in `store/listing`.
