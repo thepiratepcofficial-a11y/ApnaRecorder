@@ -89,6 +89,43 @@ public sealed class ValueSlider : Control
     protected override void OnDoubleClick(EventArgs e) { _dragging = false; _value = _normal; Invalidate(); _changed(_normal); }
 }
 
+/// <summary>Button with the outline of a video on top.</summary>
+public sealed class MaskTile : Control
+{
+    private readonly OverlayMask _mask;
+    private bool _chosen;
+    public bool Chosen { get => _chosen; set { if (_chosen == value) return; _chosen = value; Invalidate(); } }
+
+    public MaskTile(OverlayMask mask)
+    {
+        _mask = mask;
+        SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer, true);
+        Cursor = Cursors.Hand;
+        AccessibleName = mask.ToString();
+    }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        var g = e.Graphics;
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        g.Clear(EditorUi.Field);
+        float d = DeviceDpi / 96f, h = 28 * d, w = _mask is OverlayMask.Circle or OverlayMask.Square ? h : 42 * d, x = (Width - w) / 2, y = 7 * d;
+        using var fill = new SolidBrush(Color.FromArgb(230, 150, 70));
+        if (_mask is OverlayMask.Circle or OverlayMask.Oval) g.FillEllipse(fill, x, y, w, h);
+        else if (_mask == OverlayMask.Rounded)
+            using (var path = new GraphicsPath())
+            {
+                float r = 14 * d;
+                path.AddArc(x, y, r, r, 180, 90); path.AddArc(x + w - r, y, r, r, 270, 90); path.AddArc(x + w - r, y + h - r, r, r, 0, 90); path.AddArc(x, y + h - r, r, r, 90, 90);
+                path.CloseFigure();
+                g.FillPath(fill, path);
+            }
+        else g.FillRectangle(fill, x, y, w, h);
+        TextRenderer.DrawText(g, _mask.ToString(), Font, new Rectangle(0, (int)(38 * d), Width, (int)(18 * d)), EditorUi.Text, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding);
+        if (_chosen) using (var pen = new Pen(Color.Gold, 3 * d)) g.DrawRectangle(pen, 1, 1, Width - 3, Height - 3);
+    }
+}
+
 /// <summary>Right side of the editor: the settings of what is selected.</summary>
 public sealed class EditorPanel : Panel
 {
@@ -103,7 +140,7 @@ public sealed class EditorPanel : Panel
 
     /// <summary>The export page; made by the window.</summary>
     public Func<Control>? ExportPage;
-    public event Action<int>? DetachSound;
+    public event Action<int>? DetachSound, ExtractSound, ReplaceSound;
     /// <summary>Plays the transition in front of this clip.</summary>
     public event Action<int>? ShowTransition;
     /// <summary>Group, take apart, delete: for everything that is selected.</summary>
@@ -273,14 +310,17 @@ public sealed class EditorPanel : Panel
                 Note("The voice keeps its normal height. For different speeds in one video: split it, then set each part.");
                 break;
             case 1:
-                Heading("Sound of this clip");
-                Tick("Mute", () => C.Muted, v => Set(C with { Muted = v }));
+                Heading("Audio of this clip");
+                Buttons(("⬇ Extract audio (MP3, WAV, M4A)...", () => ExtractSound?.Invoke(_pick.Index)));
+                var removing = Buttons(("🔇 Remove audio", () => Set(C with { Muted = !C.Muted })), ("⇄ Replace audio...", () => ReplaceSound?.Invoke(_pick.Index)));
+                _refresh.Add(() => { var b = removing.Controls[0]; b.Text = C.Muted ? "🔊 Put audio back" : "🔇 Remove audio"; b.BackColor = C.Muted ? EditorUi.Accent : EditorUi.Field; });
+                Note("Extract saves it as a file. Replace takes it away and puts another file there.");
                 Slider("Volume", 0, 2, 1, Percent, () => C.Volume, v => Set(C with { Volume = v }, "volume"));
                 Slider("Fade in", 0, 5, 0, Sec, () => C.FadeIn, v => Set(C with { FadeIn = v }, "fadein"));
                 Slider("Fade out", 0, 5, 0, Sec, () => C.FadeOut, v => Set(C with { FadeOut = v }, "fadeout"));
                 Tick("✨ Clear voice (no noise, fuller sound)", () => C.Denoise, v => Set(C with { Denoise = v }));
-                Buttons(("Detach sound from picture", () => DetachSound?.Invoke(_pick.Index)));
-                Note("Detached sound becomes an own green bar: move, split or delete it without touching the picture.");
+                Buttons(("Detach audio from picture", () => DetachSound?.Invoke(_pick.Index)));
+                Note("Detached audio becomes an own green bar: move, split or delete it without touching the picture.");
                 break;
             case 2:
                 Heading("Turn and mirror");
@@ -396,6 +436,22 @@ public sealed class EditorPanel : Panel
                 Choice("Shape", shapes, () => (int)O.Shape, i => BeginInvoke(() => Set(O with { Shape = (ShapeKind)i, Height = EditorTemplates.Sticker((ShapeKind)i).Height })));
                 ColourButton("Colour", () => O.Colour, c => Set(O with { Colour = c }));
             }
+            if (kind is OverlayKind.Video or OverlayKind.Image)
+            {
+                Heading("Shape");
+                var tiles = new FlowLayoutPanel { Width = RowWidth + 6, Height = 66, Margin = Padding.Empty };
+                foreach (var mask in Enum.GetValues<OverlayMask>())
+                {
+                    var tile = new MaskTile(mask) { Size = new Size(54, 58), Margin = new Padding(2), Font = new Font("Segoe UI", 7.5f) };
+                    tile.Click += (_, _) => Set(O with { Mask = mask });
+                    _refresh.Add(() => tile.Chosen = O.Mask == mask);
+                    tiles.Controls.Add(tile);
+                }
+                _rows.Controls.Add(tiles);
+                Slider("Border", 0, 0.04, 0, v => v <= 0 ? "off" : $"{v * 100:0.0} %", () => O.Border, v => Set(O with { Border = v < 0.0008 ? 0 : v }, "border"));
+                ColourButton("Border colour", () => O.BorderColour, c => Set(O with { BorderColour = c, Border = O.Border > 0 ? O.Border : 0.008 }));
+                Tick("Shadow", () => O.Shadow, v => Set(O with { Shadow = v }));
+            }
             if (kind == OverlayKind.Video) Slider("Volume", 0, 2, 1, Percent, () => O.Volume, v => Set(O with { Volume = v }, "volume"));
         }
         if (kind != OverlayKind.Blur)
@@ -432,7 +488,7 @@ public sealed class EditorPanel : Panel
 
     private void SoundPage()
     {
-        Heading(S.Kind == SoundKind.Music ? "Background music" : S.Kind == SoundKind.Voice ? "Voiceover" : "Detached sound");
+        Heading(S.Kind == SoundKind.Music ? "Background music" : S.Kind == SoundKind.Voice ? "Voiceover" : S.Kind == SoundKind.Extra ? "Audio file" : "Detached audio");
         Note(Path.GetFileName(S.File));
         Slider("Volume", 0, 2, 1, Percent, () => S.Volume, v => Set(S with { Volume = v }, "volume"));
         Slider("Fade in", 0, 8, 0, Sec, () => S.FadeIn, v => Set(S with { FadeIn = v }, "fadein"));
