@@ -90,7 +90,5 @@ warning at first; it fades as downloads add up.
 
 ## Second free way: Microsoft Store
 
-An app sent to the Microsoft Store as an **MSIX** package is signed by Microsoft, with every file inside, so Smart App
-Control lets it run. The account for a single developer is free in most countries, but Microsoft checks an
-identity document. It needs an MSIX package project, so it is a separate piece of work. (An EXE installer in the Store must
-already be signed.)
+An app sent to the Microsoft Store as an **MSIX** package is signed by Microsoft, with every file inside, also `ffmpeg.exe`.
+The build makes this package now, see [MICROSOFT-STORE.md](MICROSOFT-STORE.md).
