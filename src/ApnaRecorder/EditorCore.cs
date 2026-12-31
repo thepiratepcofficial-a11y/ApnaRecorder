@@ -151,6 +151,13 @@ public sealed record Overlay : Item
     public ShapeKind Shape { get; init; }
     public string File { get; init; } = "";
 
+    /// <summary>Outline of a video or picture.</summary>
+    public OverlayMask Mask { get; init; }
+    /// <summary>Thickness as part of the shorter side of the canvas, 0 = none.</summary>
+    public double Border { get; init; }
+    public Color BorderColour { get; init; } = Color.White;
+    public bool Shadow { get; init; }
+
     /// <summary>For a blurred area: 0..1, and squares instead of blur.</summary>
     public double Strength { get; init; } = 0.5;
     public bool Squares { get; init; }
@@ -163,7 +170,8 @@ public sealed record Overlay : Item
     public override Item WithoutBegin(double seconds) => ((Overlay)base.WithoutBegin(seconds)) with { In = In + seconds, FadeIn = 0 };
 }
 
-public enum SoundKind { Music, Voice, Detached }
+/// <summary>Extra = any sound file at a chosen place. Everything except music moves along when something before it is cut.</summary>
+public enum SoundKind { Music, Voice, Detached, Extra }
 
 public sealed record Sound : Item
 {
@@ -512,6 +520,34 @@ public sealed class EditProject
         Overlay { Kind: OverlayKind.Video } o => Math.Min(length, o.Media!.Duration - o.In),
         _ => length
     };
+
+    /// <summary>Switches the sound of a clip off and puts this file there instead, in one step.</summary>
+    public Guid ReplaceSound(int index, string file, double fileLength)
+    {
+        var clip = Clips[index];
+        var sound = new Sound { Kind = SoundKind.Extra, File = file, FileLength = fileLength, Start = State.StartOf(index), Length = Math.Min(fileLength, clip.Length) };
+        Apply(State with { Clips = Clips.SetItem(index, clip with { Muted = true }), Sounds = State.Sounds.Add(sound) });
+        return sound.Id;
+    }
+
+    /// <summary>
+    /// Puts a transition where the video is at this moment, in one step: at the border of two clips that is nearest, or, when
+    /// there is only one clip, the clip is cut here first. Returns the number of the clip after it, 0 = not possible here.
+    /// </summary>
+    public int AddTransitionAt(double time, Transition kind)
+    {
+        if (Clips.Count == 0) return 0;
+        var clips = Clips;
+        int index;
+        if (Clips.Count > 1) index = Enumerable.Range(1, Clips.Count - 1).OrderBy(i => Math.Abs(State.StartOf(i) + State.OverlapAt(i) / 2 - time)).First();
+        else
+        {
+            if (time < 0.3 || time > Length - 0.3 || SplitState(time) is not { } split) return 0;
+            (clips, index) = split;
+        }
+        Apply(State with { Clips = clips.SetItem(index, clips[index] with { Transition = kind }) });
+        return index;
+    }
 
     /// <summary>Transition between a clip and the one before it.</summary>
     public void SetTransition(int index, Transition kind, double? seconds = null)
