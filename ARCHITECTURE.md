@@ -61,9 +61,26 @@ no pixel work on the CPU.
 
 ### Start of a recording (`Countdown.cs`)
 
-- `RecorderEngine.StartAsync(settings, ready)`: camera and capture method are prepared first, then `ready` minimizes the
-  window and counts down, then the capture starts. So nothing is late after the "1", and neither the number nor our window
-  is in the video. Cancelling throws `OperationCanceledException`; a part that has begun is deleted (`Discard`).
+- Click > window minimized > countdown > capture. Everything that takes time is done before the click: `MainForm.PrepareAsync` looks every 1.5 s
+  whether the chosen settings are known, and tests them in the background if not. `StartCache` keeps the answers on disk (`prepared.txt`): encoder,
+  capture method, pointer filter, camera list and camera mode. They count for the same app version, Windows, FFmpeg, graphics cards and monitors.
+- A second-best answer (or a failed pointer test) is tested again once after each start of the app, never while the user waits.
+- If a recording does not start with the known answers, they are thrown away and everything is tested once more.
+- `RecorderEngine.StartAsync(settings, ready)`: the webcam wakes up during the countdown. `ready` shows "Preparing..." only when a test is still running.
+  Neither the number nor our window is in the video. Cancelling throws `OperationCanceledException`; a part that has begun is deleted (`Discard`).
+- The recording report has the times: click to countdown, end of the countdown to the first picture, click to recording, and each test.
+
+### Preview player (`EditorPreview.PlayAll`)
+
+- Up to two seconds of pictures are made ahead. If they do not come fast enough, picture, sound and red line wait together. Before v0.7.4 late
+  pictures were left out: on a PC that made fewer than 30 a second everything after the first moment was left out, so a transition was never seen.
+- If the PC is too slow for the size, it goes on with 75 % or 50 % of the size (only while playing; a standing picture is always sharp).
+- The window gets only the newest picture (`Display`) and paints picture, playing bar and red line at once (`Update`). `TimelineView` keeps
+  everything except the red line in a bitmap, so moving the line costs almost nothing.
+
+### Screenshot (`Screenshot.cs`)
+
+- GDI copy of the screen. Area and window are chosen on a still picture that is excluded from capture, so it is not in a running recording.
 
 ### Transitions between equal pictures (`EditorGraph.Mix`)
 
