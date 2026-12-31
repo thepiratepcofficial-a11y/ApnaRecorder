@@ -127,8 +127,8 @@ public sealed class PreviewScreen : Control
         if (_picture == null) { using var black = new SolidBrush(Color.Black); g.FillRectangle(black, canvas); }
         else
         {
-            // Same size: copied exactly. Only in the moment after resizing the window it is stretched.
-            g.InterpolationMode = _picture.Size == canvas.Size ? InterpolationMode.NearestNeighbor : InterpolationMode.HighQualityBilinear;
+            // Same size: copied exactly. Stretched only right after resizing the window, or while playing on a slow PC.
+            g.InterpolationMode = _picture.Size == canvas.Size ? InterpolationMode.NearestNeighbor : InterpolationMode.Bilinear;
             g.PixelOffsetMode = PixelOffsetMode.Half;
             g.CompositingMode = CompositingMode.SourceCopy;
             g.DrawImage(_picture, canvas);
