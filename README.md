@@ -70,6 +70,7 @@ not built yet.
 | Countdown 3 / 5 / 10 seconds before the recording (or none), the window minimizes by itself, Esc cancels | v0.7.3 |
 | Only the chosen mouse pointer in the video, never a second one from Windows | v0.7.3 |
 | Editor: every transition can also be seen where one recording was only cut; name and duration on the time line | v0.7.3 |
+| Microsoft Store package, built automatically next to the installer | v0.7.3 |
 | Editor: more video lanes, blur that follows a moving thing, keyframes, green screen, automatic captions, silence removal, speed ramps | Roadmap |
 | Keyboard keystroke display | Considered only as an opt-in tutorial aid; passwords/sensitive input are never recorded |
 
@@ -130,6 +131,7 @@ source: code signing provided by [SignPath.io](https://signpath.io), certificate
 
 ApnaRecorder does not connect to the internet and sends no information to other systems.
 Recordings and settings stay on your PC. The bundled FFmpeg is built without network support.
+Full text: [docs/PRIVACY.md](docs/PRIVACY.md).
 
 ## Licence
 
