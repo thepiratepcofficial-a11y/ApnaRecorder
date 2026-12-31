@@ -70,6 +70,12 @@ public sealed class RecorderEngine : IDisposable
     /// </summary>
     public event Action<byte[]>? CameraPicture;
 
+    /// <summary>The first picture of a part (start, resume, ...) has arrived. Comes on another thread.</summary>
+    public event Action? PartStarted;
+
+    /// <summary>These ways to capture can hold the Windows mouse pointer in a picture that does not change.</summary>
+    public bool MayHoldOldPointer => _method != CaptureMethod.WgcCopy && _settings is { Kind: not CaptureKind.Window };
+
     /// <summary>Changes the webcam background, also while recording.</summary>
     public void SetCameraLook(CameraLook look)
     {
@@ -162,7 +168,7 @@ public sealed class RecorderEngine : IDisposable
         Report($"Capture: {CaptureMethodName}, encoder {Ffmpeg.FriendlyEncoderName(s.Encoder!)}");
         var tests = Ffmpeg.TakeTestNotes().TrimEnd();
         Report(tests.Length > 0 ? "Tests before the start:\n" + tests : "Tests before the start: none, everything known from the recording before");
-        Report("Pointer: " + (!s.RecordCursor ? "off" : $"{s.Pointer.Shape} {s.Pointer.Percent} %, {(s.EvenPointer ? "painted evenly by ApnaRecorder" : "PAINTED BY THE CAPTURE (uneven), the pointer filter did not work")}"));
+        Report("Pointer: " + (!s.RecordCursor ? "off" : $"{s.Pointer.Shape} {s.Pointer.Percent} %, {(s.EvenPointer ? "painted evenly by ApnaRecorder" : "PAINTED BY THE CAPTURE (uneven), the pointer filter did not work")}{(CaptureCommand.PointerInPicture ? "; Desktop Duplication is avoided, Windows paints its pointer into it" : "")}"));
         Report($"ApnaRecorder {MainForm.Version}");
         Report($"Video: {w}x{h}, {s.Fps} fps, {s.Quality}; webcam {(s.WebcamEnabled ? $"{s.WebcamLook.Shape}, background {s.WebcamLook.Background}" : "off")}");
     }
@@ -179,7 +185,9 @@ public sealed class RecorderEngine : IDisposable
 
     public RecorderEngine(string ffmpegPath) => _ffmpegPath = ffmpegPath;
 
-    public async Task StartAsync(RecordingSettings settings)
+    /// <param name="ready">Called when everything is prepared, directly before the capture starts (countdown).
+    /// It stops the start with an <see cref="OperationCanceledException"/>.</param>
+    public async Task StartAsync(RecordingSettings settings, Func<Task>? ready = null)
     {
         if (IsRecording) throw new InvalidOperationException("Already recording.");
         _settings = settings;
@@ -201,6 +209,7 @@ public sealed class RecorderEngine : IDisposable
                           " It appears by itself as soon as it works.";
         }
         _method = await Ffmpeg.FindCaptureMethodAsync(_ffmpegPath, settings);
+        if (ready != null) await ready();
 
         Directory.CreateDirectory(settings.OutputFolder);
         _sessionFolder = Path.Combine(settings.OutputFolder, ".apna-temp",
@@ -520,8 +529,16 @@ public sealed class RecorderEngine : IDisposable
             var clock = FirstFrameLine.Match(e.Data);
             if (clock.Success)
             {
-                segment.FirstFrameUtc ??= DateTime.UnixEpoch.AddSeconds(
+                if (segment.FirstFrameUtc != null) return;
+                segment.FirstFrameUtc = DateTime.UnixEpoch.AddSeconds(
                     double.Parse(clock.Groups[1].Value, CultureInfo.InvariantCulture));
+                PartStarted?.Invoke();
+                return;
+            }
+            if (e.Data.Contains("pointer-in-picture", StringComparison.Ordinal))
+            {
+                CaptureCommand.PointerInPicture = true;
+                Report("  WINDOWS PAINTS ITS OWN POINTER INTO THE PICTURE with this capture method; the next recording uses another one");
                 return;
             }
             lock (_ffmpegLog)
@@ -686,6 +703,16 @@ public sealed class RecorderEngine : IDisposable
         _current?.Camera?.Dispose();
         _current = null;
         StopAudio(null, DateTime.UtcNow);
+    }
+
+    /// <summary>Throws away a recording that was cancelled in its first moment.</summary>
+    public void Discard()
+    {
+        var process = _videoProcess;
+        AbortSegment();
+        IsRecording = false;
+        if (_sessionFolder == null) return;
+        try { process?.WaitForExit(2000); Directory.Delete(_sessionFolder, recursive: true); } catch { /* leave temp behind */ }
     }
 
     // ------------------------------------------------------------------- muxing
