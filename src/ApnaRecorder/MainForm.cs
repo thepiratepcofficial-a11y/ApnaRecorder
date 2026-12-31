@@ -51,7 +51,11 @@ public sealed class MainForm : Form
     private readonly Button _testWebcam = new() { Text = "📷 Test webcam", Width = 125 };
     private readonly Button _detect = new() { Text = "🔄 Detect devices", Width = 130 };
     private readonly Button _checkPc = new() { Text = "🖥 Check my PC", Width = 125 };
-    private readonly CheckBox _minimizeOnStart = new() { Text = "🗕 Minimize window when recording starts", Checked = true, AutoSize = true };
+    private readonly CheckBox _minimizeOnStart = new() { Text = "🗕 Minimize this window by itself", Checked = true, AutoSize = true };
+    private readonly ComboBox _countdown = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 190 };
+    private static readonly int[] CountdownSeconds = { 0, 3, 5, 10 };
+    private Countdown? _counting;
+    private bool _starting, _cancelStart;
 
     private readonly TextBox _outputFolder = new() { Width = 440 };
     private readonly Button _browse = new() { Text = "📁 Browse...", Width = 90 };
@@ -96,7 +100,7 @@ public sealed class MainForm : Form
     private NotePanel? _note;
     private bool _showCamera = true; // live webcam picture on the screen while recording
 
-    /// <summary>Version from ApnaRecorder.csproj, e.g. 0.7.2.</summary>
+    /// <summary>Version from ApnaRecorder.csproj, e.g. 0.7.3.</summary>
     public static readonly string Version = Application.ProductVersion.Split('+')[0];
     private DateTime _lastZoomRecenterUtc = DateTime.MinValue;
     private readonly System.Windows.Forms.Timer _deviceTimer = new() { Interval = 1200 }; // waits until Windows has finished connecting a device
@@ -297,13 +301,15 @@ public sealed class MainForm : Form
         _webcamBackground.Items.AddRange(new object[] { "Background: as it is", "Background: blur", "Background: one colour" });
         _webcamBackground.SelectedIndex = 0;
         Row(_webcamOn, _webcamDevice, _testWebcam);
+        _countdown.Items.AddRange(new object[] { "No countdown", "Countdown 3 seconds", "Countdown 5 seconds", "Countdown 10 seconds" }); // same order as CountdownSeconds
+        _countdown.SelectedIndex = 1;
         _webcamShape.Items.AddRange(new object[] { "Shape: wide box", "Shape: rounded box", "Shape: circle", "Shape: oval", "Shape: square" }); // same order as OverlayMask
         _webcamShape.SelectedIndex = 0;
         _webcamBorder.Items.AddRange(new object[] { "No border", "Thin border", "Thick border" });
         _webcamBorder.SelectedIndex = 0;
         Row(_webcamSize, _webcamBackground, _webcamColour);
         Row(_webcamShape, _webcamBorder, _webcamBorderColour);
-        Row(_minimizeOnStart);
+        Row(_countdown, _minimizeOnStart);
 
         Heading("💾  Save to");
         Row(_outputFolder, _browse);
@@ -488,8 +494,8 @@ public sealed class MainForm : Form
         }
         catch (Exception ex)
         {
-            _encoderLabel.Text = "Encoder: blocked by Windows";
-            _status.Text = FriendlyError(ex);
+            _encoderLabel.Text = IsBlockedByWindows(ex) ? "Encoder: blocked by Windows" : "Encoder: not found";
+            _status.Text = IsBlockedByWindows(ex) ? "Windows (Smart App Control) does not allow ffmpeg.exe here. Press Start to read more." : ex.Message;
             return;
         }
         _encoderLabel.Text = _encoder == null
@@ -618,7 +624,16 @@ public sealed class MainForm : Form
             _status.Text = settings.WebcamEnabled ? "Starting the webcam and the recording..."
                 : "Starting... (the first start checks the best capture method)";
             _engine = new RecorderEngine(_ffmpegPath);
-            await _engine.StartAsync(settings);
+            var engine = _engine;
+            engine.PartStarted += () =>
+            {
+                if (!engine.MayHoldOldPointer) return;
+                try { BeginInvoke(() => { _ = ScreenRefresh.RunAsync(settings.Area); }); } catch (InvalidOperationException) { /* closing */ }
+            };
+            _starting = _stop.Enabled = true; // Stop cancels
+            await engine.StartAsync(settings, () => CountDownAsync(settings));
+            if (_cancelStart) throw new OperationCanceledException(); // Stop was pressed while the first picture was awaited
+            _starting = false;
             _encoder = settings.Encoder;
 
             if (settings.HighlightClicks)
@@ -643,8 +658,18 @@ public sealed class MainForm : Form
                 _tray.Text = "ApnaRecorder - recording";
                 if (_engine.Warning is { } warning) Notify(warning);
             }
-            if (_minimizeOnStart.Checked)
-                WindowState = FormWindowState.Minimized;
+        }
+        catch (OperationCanceledException)
+        {
+            CloseRecordingWindows();
+            _stop.Enabled = _pause.Enabled = _zoom.Enabled = false;
+            _engine?.Discard();
+            _engine?.Dispose();
+            _engine = null;
+            _start.Enabled = _ffmpegPath != null;
+            WindowState = FormWindowState.Normal;
+            Activate();
+            _status.Text = "Cancelled. Nothing was recorded.";
         }
         catch (Exception ex)
         {
@@ -655,9 +680,49 @@ public sealed class MainForm : Form
             _engine = null;
             _start.Enabled = _ffmpegPath != null;
             _status.Text = "Could not start.";
+            WindowState = FormWindowState.Normal; // or nobody would see why
+            Activate();
             MessageBox.Show(this, FriendlyError(ex), "ApnaRecorder", MessageBoxButtons.OK, MessageBoxIcon.Warning);
         }
-        finally { _busy = false; }
+        finally { _busy = _starting = _cancelStart = false; }
+    }
+
+    /// <summary>Everything is ready: get out of the way, count down, then the capture begins.</summary>
+    private async Task CountDownAsync(RecordingSettings settings)
+    {
+        int seconds = CountdownSeconds[Math.Max(0, _countdown.SelectedIndex)];
+        if (_cancelStart) throw new OperationCanceledException();
+        if (_minimizeOnStart.Checked) WindowState = FormWindowState.Minimized;
+        if (seconds == 0)
+        {
+            if (_minimizeOnStart.Checked) await Task.Delay(350); // the window flies away, that should not be in the video
+            if (_cancelStart) throw new OperationCanceledException();
+            return;
+        }
+        _status.Text = $"Recording begins in {seconds} seconds. Esc, Stop or Ctrl+Shift+S = cancel.";
+        RegisterHotKey(Handle, HotkeyCancel, 0, (uint)Keys.Escape); // only during the countdown
+        try
+        {
+            var area = settings.Kind == CaptureKind.Window ? Screen.FromHandle(settings.WindowHandle).Bounds
+                : settings.Kind == CaptureKind.AllMonitors ? Screen.PrimaryScreen!.Bounds : settings.Area;
+            if (!await Countdown.RunAsync(seconds, area, window => _counting = window)) throw new OperationCanceledException();
+        }
+        finally
+        {
+            _counting = null;
+            UnregisterHotKey(Handle, HotkeyCancel);
+        }
+        await Task.Delay(60); // the number has to be off the screen
+        _status.Text = "Starting...";
+    }
+
+    /// <summary>Stops a recording that has not begun yet.</summary>
+    private void CancelStart()
+    {
+        _cancelStart = true;
+        _stop.Enabled = false;
+        _status.Text = "Cancelling...";
+        _counting?.Cancel();
     }
 
     private async Task PauseOrResumeAsync()
@@ -688,6 +753,7 @@ public sealed class MainForm : Form
 
     private async Task StopRecordingAsync()
     {
+        if (_starting) { CancelStart(); return; }
         if (_engine is not { IsRecording: true } || _busy) return;
         _busy = true;
         CloseRecordingWindows();
@@ -794,18 +860,18 @@ public sealed class MainForm : Form
         _bar.Raise();
     }
 
-    /// <summary>Turns the Windows "Application Control policy has blocked this file"
-    /// error (Smart App Control vs unsigned ffmpeg.exe from a downloaded zip)
-    /// into steps the user can actually follow.</summary>
-    private static string FriendlyError(Exception ex)
-    {
-        if (ex.Message.Contains("Application Control policy", StringComparison.OrdinalIgnoreCase))
-            return "Windows blocked ffmpeg.exe (Smart App Control, because the app is not code-signed yet).\n\n" +
-                   "Fix: install ApnaRecorder with ApnaRecorder-Setup.exe instead of the portable zip. " +
-                   "If you use the zip, right-click the downloaded zip > Properties > tick Unblock > OK, " +
-                   "then extract it again into a fresh folder and run ApnaRecorder.exe from there.";
-        return ex.Message;
-    }
+    /// <summary>Windows itself (Smart App Control or a rule of the administrator) did not let ffmpeg.exe start.</summary>
+    private static bool IsBlockedByWindows(Exception ex) =>
+        ex is System.ComponentModel.Win32Exception { NativeErrorCode: 4551 or 1260 }
+        || ex.Message.Contains("Application Control policy", StringComparison.OrdinalIgnoreCase)
+        || ex.InnerException is { } inner && IsBlockedByWindows(inner);
+
+    private static string FriendlyError(Exception ex) => IsBlockedByWindows(ex)
+        ? "Windows does not allow a part of ApnaRecorder (ffmpeg.exe) on this PC.\n\n" +
+          "Smart App Control or a rule of the administrator only lets programs run that have a digital signature Windows trusts. " +
+          "Nothing is wrong with your PC, and installing again does not help. " +
+          "Please look at the download page for a newer, signed version."
+        : ex.Message;
 
     private void UpdateTimer()
     {
@@ -920,6 +986,9 @@ public sealed class MainForm : Form
         public int WebcamColour { get; set; } = CameraLook.Original.Colour.ToArgb();
         public bool ShowCamera { get; set; } = true;
         public bool MinimizeOnStart { get; set; } = true;
+        /// <summary>Null in the settings of 0.7.2 and older.</summary>
+        public int? CountdownIndex { get; set; }
+        public bool PointerInPicture { get; set; }
         public bool ZoomFollow { get; set; }
         public CaptureMethod PreferredMethod { get; set; } = CaptureMethod.Auto;
         /// <summary>The PC check of another version says nothing about this one.</summary>
@@ -957,6 +1026,8 @@ public sealed class MainForm : Form
                 WebcamColour = _colour.ToArgb(),
                 ShowCamera = _showCamera,
                 MinimizeOnStart = _minimizeOnStart.Checked,
+                CountdownIndex = _countdown.SelectedIndex,
+                PointerInPicture = CaptureCommand.PointerInPicture,
                 ZoomFollow = _zoomFollow.Checked,
                 PreferredMethod = _preferredMethod,
                 PreferredFor = Version,
@@ -996,7 +1067,12 @@ public sealed class MainForm : Form
             _webcamBackground.SelectedIndex = Math.Clamp(saved.WebcamBackgroundIndex, 0, _webcamBackground.Items.Count - 1);
             _colour = Color.FromArgb(255, Color.FromArgb(saved.WebcamColour));
             _showCamera = saved.ShowCamera;
-            _minimizeOnStart.Checked = saved.MinimizeOnStart;
+            if (saved.CountdownIndex is { } countdown) // new in 0.7.3: before that, minimizing starts switched on
+            {
+                _countdown.SelectedIndex = Math.Clamp(countdown, 0, _countdown.Items.Count - 1);
+                _minimizeOnStart.Checked = saved.MinimizeOnStart;
+            }
+            CaptureCommand.PointerInPicture = saved.PointerInPicture;
             _zoomFollow.Checked = saved.ZoomFollow;
             if (saved.PreferredFor == Version) _preferredMethod = saved.PreferredMethod;
             if (Enum.IsDefined(saved.PointerShape))
@@ -1318,7 +1394,12 @@ public sealed class MainForm : Form
 
     private void OnFormClosing(object? sender, FormClosingEventArgs e)
     {
-        if (_busy && _engine != null)
+        if (_starting)
+        {
+            e.Cancel = true;
+            CancelStart();
+        }
+        else if (_busy && _engine != null)
         {
             e.Cancel = true;
             _status.Text = "The video is still being saved. Please wait a moment, then close.";
@@ -1341,7 +1422,7 @@ public sealed class MainForm : Form
     [DllImport("user32.dll")] private static extern bool RegisterHotKey(IntPtr hWnd, int id, uint modifiers, uint vk);
     [DllImport("user32.dll")] private static extern bool UnregisterHotKey(IntPtr hWnd, int id);
 
-    private const int HotkeyStart = 1, HotkeyPause = 2, HotkeyStop = 3, HotkeyZoom = 4, HotkeyDraw = 5;
+    private const int HotkeyStart = 1, HotkeyPause = 2, HotkeyStop = 3, HotkeyZoom = 4, HotkeyDraw = 5, HotkeyCancel = 6;
     private const uint ModControl = 0x0002, ModShift = 0x0004;
 
     protected override void OnHandleCreated(EventArgs e)
@@ -1378,6 +1459,7 @@ public sealed class MainForm : Form
                 case HotkeyStart: _ = StartRecordingAsync(); return;
                 case HotkeyPause: _ = PauseOrResumeAsync(); return;
                 case HotkeyStop: _ = StopRecordingAsync(); return;
+                case HotkeyCancel: if (_starting) CancelStart(); return;
                 case HotkeyZoom: ToggleZoom(); return;
                 case HotkeyDraw: if (_engine is { IsRecording: true }) ToggleDrawing(); return;
             }
