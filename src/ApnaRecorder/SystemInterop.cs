@@ -130,6 +130,21 @@ public static class SystemInterop
     /// </summary>
     public static (int Adapter, int Output) FindOutput(Screen screen, int fallback)
     {
+        // Asking can wake up the second graphics card of a laptop, so it is done only once for each monitor.
+        lock (Outputs) if (Outputs.TryGetValue(screen.DeviceName, out var known)) return known;
+        var found = SearchOutput(screen, fallback);
+        lock (Outputs) Outputs[screen.DeviceName] = found;
+        return found;
+    }
+
+    private static readonly Dictionary<string, (int, int)> Outputs = new();
+    private static List<string>? _cards;
+
+    /// <summary>The monitors or graphics cards changed.</summary>
+    public static void ForgetOutputs() { lock (Outputs) { Outputs.Clear(); _cards = null; } }
+
+    private static (int Adapter, int Output) SearchOutput(Screen screen, int fallback)
+    {
         try
         {
             var iid = typeof(IDXGIFactory1).GUID;
@@ -150,7 +165,9 @@ public static class SystemInterop
     }
 
     /// <summary>Names of the real graphics cards in this PC.</summary>
-    public static List<string> GraphicsCards()
+    public static List<string> GraphicsCards() => _cards ??= ReadGraphicsCards();
+
+    private static List<string> ReadGraphicsCards()
     {
         var names = new List<string>();
         try
