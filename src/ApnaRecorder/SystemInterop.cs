@@ -71,6 +71,12 @@ public static class SystemInterop
         catch { /* it ends anyway when nobody reads its pictures */ }
     }
 
+    [DllImport("ntdll.dll")] private static extern int NtSuspendProcess(IntPtr process);
+    [DllImport("ntdll.dll")] private static extern int NtResumeProcess(IntPtr process);
+
+    /// <summary>Lets an own helper program stand still, or go on.</summary>
+    public static void Suspend(Process process, bool stop) => _ = stop ? NtSuspendProcess(process.Handle) : NtResumeProcess(process.Handle);
+
     // ------------------------------------------------------------ monitors
 
     [StructLayout(LayoutKind.Sequential)]
