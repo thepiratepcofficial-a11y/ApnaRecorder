@@ -74,12 +74,32 @@ no pixel work on the CPU.
 
 - Up to two seconds of pictures are made ahead. If they do not come fast enough, picture, sound and red line wait together. Before v0.7.4 late
   pictures were left out: on a PC that made fewer than 30 a second everything after the first moment was left out, so a transition was never seen.
-- If the PC is too slow for the size, it goes on with 75 % or 50 % of the size (only while playing; a standing picture is always sharp).
+- If the PC is too slow, it goes on with half or a third of the pictures per second (`Every`), never with smaller ones; with time to spare the next
+  playback has more again. v0.7.4 made the pictures smaller, kept that for all later playbacks and did not ask for a sharp one when it stopped.
+- **The window must get time for clicks.** Windows gives a program its posted messages before mouse and keyboard. In v0.7.4 every picture was
+  posted as soon as the one before was painted; when painting took longer than 1/30 s no click ever arrived and Windows said "not responding"
+  until the playback ended. Now `Display` posts the next picture only after the window had half the painting time for other things.
+  Do the same for anything that comes many times a second, or let the window ask with a timer (`CameraWindow`): timers are served last.
+- `Stop` does not wait: the FFmpeg programs end on another thread, and the next playback waits for the one before.
 - The window gets only the newest picture (`Display`) and paints picture, playing bar and red line at once (`Update`). `TimelineView` keeps
   everything except the red line in a bitmap, so moving the line costs almost nothing.
 
+### Saving beside the window (`EditorForm.SaveAsync`)
+
+- An edit (`EditState`) never changes, so a video is made from the state at the beginning while the user goes on. Nothing is switched off.
+- Everything that can wait for the disk or for FFmpeg runs in `Task.Run`, including renaming and cleaning up. `Ending` has what is not over yet.
+- These FFmpeg programs have a lower priority than the windows, end together with the app (`SystemInterop.EndWithApp`, a Windows job), and count as
+  failed when their time does not move for two minutes. Then the software encoder takes over.
+
+### Notes about problems (`Diary.cs`)
+
+- A timer of the window and a thread notice when the window does not answer for 1.5 s, and for how long. This, a preview that was given up, failed
+  saving and unexpected errors stand at the end of "Last recording report", without file names.
+
 ### Screenshot (`Screenshot.cs`)
 
+- Windows leaves our panels out of every picture of the screen. If the user wants them in a screenshot, they paint themselves once more with the same
+  code (`FloatingPanel.PaintInto`), so they stay invisible in a running recording.
 - GDI copy of the screen. Area and window are chosen on a still picture that is excluded from capture, so it is not in a running recording.
 
 ### Transitions between equal pictures (`EditorGraph.Mix`)
@@ -91,6 +111,9 @@ no pixel work on the CPU.
 
 ### Webcam
 
+- Watchdog: no picture for 3 s while it was running = the driver hangs. The DirectShow FFmpeg is ended; with Media Foundation the camera is shut down
+  from another thread, which makes the waiting call return. New tries after 0.3, 0.6, 1.2 ... 8 s. Each stop and return is in the recording report.
+- `CameraWindow` looks for a new picture with a timer. Before v0.7.5 each picture sent a message; one lost message stopped the picture for good.
 - The outline (`CameraLook.Shape`) is the alpha channel of the pictures in the pipe. It decides the picture size, so it is fixed while recording.
 
 `CameraFeed` runs the camera apart from the screen recording and always holds the newest picture.
