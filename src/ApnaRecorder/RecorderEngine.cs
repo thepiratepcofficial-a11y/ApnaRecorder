@@ -61,6 +61,8 @@ public sealed class RecorderEngine : IDisposable
 
     /// <summary>Null when the webcam is switched off.</summary>
     public CameraState? WebcamState => IsWebcamOn ? _camera?.State : null;
+    /// <summary>The picture that is in the video now; null before the first one. It stays while the camera pauses.</summary>
+    public byte[]? WebcamPicture => IsWebcamOn ? _camera?.Latest : null;
     private volatile CameraFeed? _camera;
     private Task _cameraClosing = Task.CompletedTask;
 
@@ -311,8 +313,12 @@ public sealed class RecorderEngine : IDisposable
     {
         var camera = _camera;
         _camera = null;
-        if (camera != null) _cameraClosing = Task.Run(camera.Dispose); // may take a second; only the next start of the camera waits for it
+        if (camera == null) return;
+        Report($"  at {Elapsed:mm\\:ss}: webcam off. Webcam: {camera.Summary}");
+        _cameraClosing = Task.Run(camera.Dispose); // may take a second; only the next start of the camera waits for it
     }
+
+    private bool _mixedWebcam; // the webcam was already in the video of this recording
 
     private void DropWebcam()
     {
@@ -648,7 +654,9 @@ public sealed class RecorderEngine : IDisposable
         _switching = true;
         // While the PC stays locked every try fails, so do not try too often.
         _nextRestartUtc = DateTime.UtcNow.AddSeconds(_current?.FirstFrameUtc == null ? 4 : 1);
-        if (_current?.Camera != null && _videoSeconds <= 0) DropWebcam(); // it never worked with the camera
+        // It never worked with the camera. If it did before, something else is wrong, for example the PC is locked: the webcam stays.
+        if (_current?.Camera != null && _videoSeconds > 0) _mixedWebcam = true;
+        else if (_current?.Camera != null && !_mixedWebcam) { Report($"  at {Elapsed:mm\\:ss}: the video did not start with the webcam, going on without it"); DropWebcam(); }
         try
         {
             await CloseSegmentAsync();
@@ -690,7 +698,12 @@ public sealed class RecorderEngine : IDisposable
             }
             process.Dispose();
         }
-        segment.Camera?.Dispose();
+        if (segment.Camera is { } pipe)
+        {
+            if (_videoSeconds > 0) _mixedWebcam = true;
+            if (pipe.TimesLate > 0) Report($"  The recording took the webcam pictures late {pipe.TimesLate} time(s), at most {pipe.MostLate:0.0} s (busy PC); the webcam stayed in the video.");
+            pipe.Dispose();
+        }
 
         segment.Duration = endedUtc - segment.VideoStartUtc;
         if (segment.Duration < TimeSpan.Zero) segment.Duration = TimeSpan.Zero;
