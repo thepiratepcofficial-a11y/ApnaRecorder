@@ -15,7 +15,7 @@ public sealed class OverlayBar : FloatingPanel
     private const float ButtonWidth = 56, ButtonHeight = 46, SlimHeight = 22, Edge = 5, FirstButton = 74;
 
     private string _time = "00:00";
-    private bool _paused, _slow, _zoomed, _drawing, _view = true;
+    private bool _paused, _zoomed, _drawing, _view = true;
     private Cam _cam = Cam.Off;
     private float _mic, _speaker;
 
@@ -62,9 +62,13 @@ public sealed class OverlayBar : FloatingPanel
     protected override void DrawBackground(Graphics g)
     {
         float w = DesignSize.Width;
-        using (var dot = new SolidBrush(_paused || _slow ? Color.Orange : Color.Red)) g.FillEllipse(dot, w / 2 - 5, 7, 10, 10);
+        using (var dot = new SolidBrush(_paused || _problem.Length > 0 ? Color.Orange : Color.Red)) g.FillEllipse(dot, w / 2 - 5, 7, 10, 10);
         DrawText(g, _time, new RectangleF(0, 19, w, 18), _time.Length > 5 ? 13 : 16, Color.White);
-        if (_slow && !_paused) DrawText(g, "PC SLOW", new RectangleF(0, 37, w, 12), 10, Color.Orange);
+        if (_problem.Length > 0 && !_paused)
+        {
+            if (_important) using (var back = new SolidBrush(Danger)) g.FillRectangle(back, 2, 37, w - 4, 12);
+            DrawText(g, _problem, new RectangleF(0, 37, w, 12), _problem.Length > 8 ? 8.5f : 10, _important ? Color.White : Color.Orange);
+        }
         Level(g, "MIC", 50, _mic, Color.LightGreen);
         Level(g, "PC", 61, _speaker, Color.DeepSkyBlue);
     }
@@ -138,8 +142,10 @@ public sealed class OverlayBar : FloatingPanel
         Set(ref _paused, paused);
     }
 
-    /// <summary>Tells the user during recording that the PC cannot keep up (settings are never changed silently).</summary>
-    public void SetSlow(bool slow) => Set(ref _slow, slow);
+    /// <summary>Tells the user during recording that the PC cannot keep up, or that no picture is recorded. Empty = all is well.</summary>
+    public void SetProblem(string text, bool important) { Set(ref _important, important); Set(ref _problem, text); }
+    private string _problem = "";
+    private bool _important;
     public void SetZoom(bool zoomed) { Set(ref _zoomed, zoomed); Update(); }
     public void SetDraw(bool on) => Set(ref _drawing, on);
     /// <summary>Is the live webcam picture shown on the screen?</summary>
