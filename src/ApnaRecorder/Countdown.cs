@@ -7,7 +7,8 @@ namespace ApnaRecorder;
 /// <summary>
 /// "3 - 2 - 1" in the middle of the screen before a recording begins, and "Preparing..." when something takes a moment. Mouse clicks go
 /// through it and it never takes the keyboard, so the program that is going to be recorded can already be prepared.
-/// The window is gone before the capture starts, so it is never in the video.
+/// The window is gone before the capture starts, so its beginning is never in the video. A countdown for a screenshot can run during a recording;
+/// then it is in the video only when the user wants the panels there.
 /// </summary>
 public sealed class Countdown : LayeredSurface
 {
@@ -17,6 +18,15 @@ public sealed class Countdown : LayeredSurface
     private string? _text;
     private int _seconds;
     private bool _shown;
+
+    /// <summary>The one on the screen now.</summary>
+    public static Countdown? Current { get; private set; }
+
+    public void SetSeen(bool seen) { if (IsHandleCreated) SetWindowDisplayAffinity(Handle, seen ? 0u : 0x11); }
+    protected override void OnHandleCreated(EventArgs e) { base.OnHandleCreated(e); SetSeen(FloatingPanel.InVideo); }
+    public void PaintInto(Graphics target, Point place) => target.DrawImage(Surface, new Rectangle(place, Size));
+
+    [DllImport("user32.dll")] private static extern bool SetWindowDisplayAffinity(IntPtr window, uint affinity);
 
     public Countdown(Rectangle area)
     {
@@ -56,6 +66,7 @@ public sealed class Countdown : LayeredSurface
         Step();
         if (_shown) return;
         _shown = true;
+        Current = this;
         SetWindowPos(Handle, new IntPtr(-1), Left, Top, Width, Height, 0x10 | 0x40); // above all, no focus, show
         _timer.Start();
     }
@@ -66,6 +77,7 @@ public sealed class Countdown : LayeredSurface
         _timer.Stop();
         if (_shown) SetWindowPos(Handle, IntPtr.Zero, 0, 0, 0, 0, 0x1 | 0x2 | 0x10 | 0x80); // hide
         _shown = false;
+        if (Current == this) Current = null;
     }
 
     public void Cancel() => _cancelled.TrySetResult(true);
