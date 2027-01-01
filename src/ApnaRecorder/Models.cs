@@ -45,6 +45,8 @@ public sealed class RecordingSettings
     public Size SourceSize { get; set; }
 
     public int Fps { get; set; } = 30;
+    /// <summary>Set while recording when this PC is too slow: convert the colours in the cheapest way.</summary>
+    public bool SaveWork { get; set; }
 
     /// <summary>0 = native resolution, otherwise scale down to at most this height (1080 / 720 / 480).</summary>
     public int MaxHeight { get; set; }
