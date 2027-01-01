@@ -67,6 +67,13 @@ public static class Ffmpeg
     private static readonly StringBuilder Tests = new();
     private static void Note(string line) { lock (Tests) { if (Tests.Length > 4000) Tests.Clear(); Tests.AppendLine("  " + line); } }
 
+    /// <summary>All different lines of FFmpeg in one: the real reason is mostly not in the last one.</summary>
+    private static string Short(string log)
+    {
+        var text = string.Join(" | ", log.Split('\n').Select(l => Regex.Replace(l.Trim(), @" @ [0-9a-fx]+", "")).Where(l => l.Length > 0).Distinct());
+        return text.Length <= 500 ? text : text[..350] + " ... " + text[^140..];
+    }
+
     /// <summary>Adds a line about the start to the next recording report.</summary>
     public static void NoteText(string line) => Note(line);
 
@@ -184,10 +191,12 @@ public static class Ffmpeg
         };
         process.ErrorDataReceived += (_, e) => { if (e.Data != null) lock (output) output.AppendLine(e.Data); };
 
+        if (background && progress != null) while (HoldExports) await Task.Delay(250, ct);
         process.Start();
         SystemInterop.DisablePowerThrottling(process);
         if (background)
         {
+            PcFit.Jobs[process.Id] = "editor (saving a video)";
             SystemInterop.EndWithApp(process);
             try { process.PriorityClass = ProcessPriorityClass.BelowNormal; } catch { /* finished already */ }
         }
@@ -196,8 +205,21 @@ public static class Ffmpeg
 
         using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
         timeoutCts.CancelAfter(timeout);
+        // A recording needs the processor and the video encoder more: saving in the editor waits, and goes on afterwards.
+        bool held = false;
+        void Hold(bool hold)
+        {
+            lock (output)
+            {
+                if (held == hold) return;
+                try { SystemInterop.Suspend(process, hold); held = hold; } catch { /* finished already */ }
+                Interlocked.Exchange(ref movedAt, Environment.TickCount64);
+            }
+        }
+        using var holding = background && progress != null ? new System.Threading.Timer(_ => Hold(HoldExports && !timeoutCts.IsCancellationRequested), null, 250, 250) : null;
         using var hanging = background && progress != null ? new System.Threading.Timer(_ =>
         {
+            if (held) return;
             if (Environment.TickCount64 - Interlocked.Read(ref movedAt) < HangingSeconds * 1000) return;
             try { timeoutCts.Cancel(); } catch (ObjectDisposedException) { /* just finished */ }
         }, null, 5000, 5000) : null;
@@ -214,8 +236,18 @@ public static class Ffmpeg
             if (background) Diary.Add($"Editor: FFmpeg stood still at {Math.Max(0, reached):0.0} s and was stopped");
             lock (output) return (-1, "FFmpeg timed out.\n" + output);
         }
-        return (process.ExitCode, output.ToString());
+        lock (output) return (process.ExitCode, output.ToString());
     }
+
+    /// <summary>While true, videos that are being saved by the editor wait.</summary>
+    public static bool HoldExports
+    {
+        get => _holdExports;
+        set { if (_holdExports == value) return; _holdExports = value; HoldChanged?.Invoke(value); }
+    }
+    private static volatile bool _holdExports;
+    /// <summary>Comes on any thread.</summary>
+    public static event Action<bool>? HoldChanged;
 
     public static int HangingSeconds { get; set; } = 120;
 
@@ -287,7 +319,8 @@ public static class Ffmpeg
         return candidates;
     }
 
-    private static CaptureMethod? KnownMethod(RecordingSettings s)
+    /// <summary>The way to capture that was found before for these settings, null = not tested yet. Notes in <paramref name="s"/> if the pointer filter works.</summary>
+    public static CaptureMethod? KnownMethod(RecordingSettings s)
     {
         if (s.RecordCursor && s.EvenPointer)
         {
@@ -324,21 +357,27 @@ public static class Ffmpeg
             if (!again && KnownMethod(s) is { } now) return now;
             await CheckPointerAsync(ffmpegPath, s, again, ct);
             var found = CaptureMethod.Gdi;
+            bool slow = false;
             foreach (var method in Candidates(s))
             {
-                if (method == CaptureMethod.Gdi) break;
+                if (method == CaptureMethod.Gdi || slow && method == CaptureMethod.CpuConvert) break;
                 bool works = false;
+                double took = 0;
                 for (int attempt = 1; attempt <= 2 && !works; attempt++)
                 {
                     if (attempt == 2) await Task.Delay(400, ct);
                     var watch = Stopwatch.StartNew();
                     (works, var log) = await ProbeCaptureAsync(ffmpegPath, s, method, ct);
-                    Note($"{CaptureCommand.FriendlyName(method)}: {(works ? "works" : "failed, " + (log.Trim().Split('\n').LastOrDefault() ?? "").Trim())}, {watch.Elapsed.TotalSeconds:0.0} s");
+                    took = watch.Elapsed.TotalSeconds;
+                    Note($"{CaptureCommand.FriendlyName(method)}: {(works ? "works" : "failed, " + Short(log))}, {watch.Elapsed.TotalSeconds:0.0} s");
                     if (!works && watch.Elapsed.TotalSeconds > 5) break; // it hangs: the second time would only take as long again
                 }
                 if (!works) continue;
-                found = method;
-                break;
+                if (found == CaptureMethod.Gdi || slow) found = method;
+                // On an old PC Windows needs seconds before it gives the first picture, and that again after each pause. Another way
+                // that also leaves the work to the graphics chip is better then.
+                slow = !slow && method == CaptureMethod.WgcCopy && took > 3;
+                if (!slow) break;
             }
             StartCache.Set("method", MethodKey(s), found.ToString());
             return found;
