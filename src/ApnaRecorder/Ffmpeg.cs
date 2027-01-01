@@ -161,39 +161,63 @@ public static class Ffmpeg
 
     /// <summary>Runs FFmpeg to completion, returns exit code and combined output (for error messages).</summary>
     /// <param name="progress">Gets the finished video time in seconds; needs "-progress pipe:1" in the arguments.</param>
+    /// <param name="background">Work of the editor: every window and a running recording go first, and it ends together with the app.
+    /// If the video time does not move for two minutes (an encoder that hangs) it counts as failed.</param>
     public static async Task<(int ExitCode, string Output)> RunAsync(
-        string ffmpegPath, string arguments, TimeSpan timeout, CancellationToken ct = default, Action<double>? progress = null, string? folder = null)
+        string ffmpegPath, string arguments, TimeSpan timeout, CancellationToken ct = default, Action<double>? progress = null, string? folder = null, bool background = false)
     {
         using var process = new Process { StartInfo = StartInfo(ffmpegPath, arguments) };
         if (folder != null && Directory.Exists(folder)) process.StartInfo.WorkingDirectory = folder;
         var output = new StringBuilder();
+        double reached = -1;
+        long movedAt = Environment.TickCount64;
         process.OutputDataReceived += (_, e) =>
         {
             if (e.Data == null) return;
-            if (progress != null) { if (ProgressSeconds(e.Data) is { } seconds) progress(seconds); }
+            if (progress != null)
+            {
+                if (ProgressSeconds(e.Data) is not { } seconds) return;
+                if (seconds > reached) { reached = seconds; Interlocked.Exchange(ref movedAt, Environment.TickCount64); }
+                progress(seconds);
+            }
             else lock (output) output.AppendLine(e.Data);
         };
         process.ErrorDataReceived += (_, e) => { if (e.Data != null) lock (output) output.AppendLine(e.Data); };
 
         process.Start();
         SystemInterop.DisablePowerThrottling(process);
+        if (background)
+        {
+            SystemInterop.EndWithApp(process);
+            try { process.PriorityClass = ProcessPriorityClass.BelowNormal; } catch { /* finished already */ }
+        }
         process.BeginOutputReadLine();
         process.BeginErrorReadLine();
 
         using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
         timeoutCts.CancelAfter(timeout);
+        using var hanging = background && progress != null ? new System.Threading.Timer(_ =>
+        {
+            if (Environment.TickCount64 - Interlocked.Read(ref movedAt) < HangingSeconds * 1000) return;
+            try { timeoutCts.Cancel(); } catch (ObjectDisposedException) { /* just finished */ }
+        }, null, 5000, 5000) : null;
         try
         {
             await process.WaitForExitAsync(timeoutCts.Token);
         }
         catch (OperationCanceledException)
         {
-            try { process.Kill(entireProcessTree: true); } catch { /* already gone */ }
+            try { process.Kill(); } catch { /* already gone */ }
+            // Until then its files cannot be deleted.
+            using (var gone = new CancellationTokenSource(3000)) try { await process.WaitForExitAsync(gone.Token); } catch (OperationCanceledException) { /* stuck in a driver */ }
             if (ct.IsCancellationRequested) throw;
-            return (-1, "FFmpeg timed out.\n" + output);
+            if (background) Diary.Add($"Editor: FFmpeg stood still at {Math.Max(0, reached):0.0} s and was stopped");
+            lock (output) return (-1, "FFmpeg timed out.\n" + output);
         }
         return (process.ExitCode, output.ToString());
     }
+
+    public static int HangingSeconds { get; set; } = 120;
 
     /// <summary>"out_time_us=1234567" -> 1.234567, anything else -> null.</summary>
     public static double? ProgressSeconds(string line) =>
