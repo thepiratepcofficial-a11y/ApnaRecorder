@@ -1,0 +1,85 @@
+scale_d3d11, gfxcapture: work on older and slower PCs too.
+
+scale_d3d11 asked for pictures that are also the input of an encoder. Some older graphics chips have none
+in NV12. Then the whole conversion on the graphics chip fails and the processor has to do it. Now it tries again without.
+gfxcapture gave Windows one second to start the capture; a slow or busy PC needs more.
+
+--- a/libavfilter/vf_scale_d3d11.c	2027-01-01 18:05:47.654351310 +0500
++++ b/libavfilter/vf_scale_d3d11.c	2027-01-01 18:05:47.656905446 +0500
+@@ -363,30 +363,34 @@
+         return AVERROR(EINVAL);
+     }
+ 
+-    ///< Create new hardware frames context for output
+-    s->hw_frames_ctx_out = av_hwframe_ctx_alloc(s->hw_device_ctx);
+-    if (!s->hw_frames_ctx_out)
+-        return AVERROR(ENOMEM);
+-
+-    AVHWFramesContext *frames_ctx = (AVHWFramesContext *)s->hw_frames_ctx_out->data;
+-    frames_ctx->format = AV_PIX_FMT_D3D11;
+-    frames_ctx->sw_format = s->format;
+-    frames_ctx->width = s->width;
+-    frames_ctx->height = s->height;
+-    frames_ctx->initial_pool_size = 10;
+-
+-    if (ctx->extra_hw_frames > 0)
+-        frames_ctx->initial_pool_size += ctx->extra_hw_frames;
+-
+-    AVD3D11VAFramesContext *frames_hwctx = frames_ctx->hwctx;
+-    frames_hwctx->MiscFlags = 0;
+-    frames_hwctx->BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_VIDEO_ENCODER;
+-
+-    ret = av_hwframe_ctx_init(s->hw_frames_ctx_out);
+-    if (ret < 0) {
++    ///< Create new hardware frames context for output. Older graphics chips have no NV12 pictures that can be
++    ///< a render target and the input of an encoder at the same time; most uses need only the first.
++    for (int try = 0; try < 2; try++) {
++        s->hw_frames_ctx_out = av_hwframe_ctx_alloc(s->hw_device_ctx);
++        if (!s->hw_frames_ctx_out)
++            return AVERROR(ENOMEM);
++
++        AVHWFramesContext *frames_ctx = (AVHWFramesContext *)s->hw_frames_ctx_out->data;
++        frames_ctx->format = AV_PIX_FMT_D3D11;
++        frames_ctx->sw_format = s->format;
++        frames_ctx->width = s->width;
++        frames_ctx->height = s->height;
++        frames_ctx->initial_pool_size = try ? 0 : 10; // 0: every picture is a texture of its own
++
++        if (ctx->extra_hw_frames > 0 && !try)
++            frames_ctx->initial_pool_size += ctx->extra_hw_frames;
++
++        AVD3D11VAFramesContext *frames_hwctx = frames_ctx->hwctx;
++        frames_hwctx->MiscFlags = 0;
++        frames_hwctx->BindFlags = D3D11_BIND_RENDER_TARGET | (try ? 0 : D3D11_BIND_VIDEO_ENCODER);
++
++        ret = av_hwframe_ctx_init(s->hw_frames_ctx_out);
++        if (ret >= 0)
++            break;
+         av_buffer_unref(&s->hw_frames_ctx_out);
+-        return ret;
+     }
++    if (ret < 0)
++        return ret;
+ 
+     ///< Propagate hw_frames_ctx to output
+     outl->hw_frames_ctx = av_buffer_ref(s->hw_frames_ctx_out);
+--- a/libavfilter/vsrc_gfxcapture_winrt.cpp	2027-01-01 18:05:47.655641094 +0500
++++ b/libavfilter/vsrc_gfxcapture_winrt.cpp	2027-01-01 18:05:47.656928946 +0500
+@@ -699,7 +699,7 @@
+         return AVERROR_EXTERNAL;
+     }
+ 
+-    if (!ctx->wgc_thread_init_cond.wait_for(wgc_lock, std::chrono::seconds(1), [&]() {
++    if (!ctx->wgc_thread_init_cond.wait_for(wgc_lock, std::chrono::seconds(6), [&]() {
+         return ctx->wgc_thread_init_res != INT_MAX;
+     })) {
+         av_log(avctx, AV_LOG_ERROR, "WGC thread init timed out\n");
+@@ -763,7 +763,7 @@
+     }
+ 
+     std::unique_lock cblock(cbdata->mutex);
+-    if (!cbdata->cond.wait_for(cblock, std::chrono::seconds(1), [&]() { return cbdata->done; })) {
++    if (!cbdata->cond.wait_for(cblock, std::chrono::seconds(6), [&]() { return cbdata->done; })) {
+         cbdata->cancel = true;
+         av_log(avctx, AV_LOG_ERROR, "WGC thread callback timed out\n");
+         return AVERROR(ETIMEDOUT);
