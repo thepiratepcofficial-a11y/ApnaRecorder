@@ -405,6 +405,7 @@ public sealed class CameraFeed : IDisposable
         process.Start();
         SystemInterop.DisablePowerThrottling(process);
         SystemInterop.EndWithApp(process);
+        PcFit.Jobs[process.Id] = "webcam";
         try { process.PriorityClass = ProcessPriorityClass.AboveNormal; } catch { /* keep default */ } // little work, but on time
         process.BeginErrorReadLine();
         var session = new Session { End = () => { try { process.Kill(); } catch { /* gone */ } } };
@@ -552,12 +553,16 @@ public sealed class CameraFeed : IDisposable
         }) { IsBackground = true, Name = "Camera background" }.Start();
     }
 
+    /// <summary>Less work for the background, because the recording of the screen needs the processor.</summary>
+    public volatile bool SaveWork;
+
     /// <summary>Null = ended as wanted.</summary>
     private Exception? EffectLoop(int number)
     {
         CameraEffect? effect = null; // the person finder is only loaded when it is needed
         byte[]? changed = null;
         long personAt = 0; // when a person was found last
+        long workedAt = 0;
         try
         {
             while (true)
@@ -567,6 +572,9 @@ public sealed class CameraFeed : IDisposable
                 var picture = Interlocked.Exchange(ref _waiting, null);
                 var look = _look;
                 if (picture == null || look.Background == CameraBackground.Original) continue;
+                // The PC is too slow for everything. Half as many webcam pictures look fine, a screen that stands still does not.
+                if (SaveWork && Environment.TickCount64 - workedAt < 60) continue;
+                workedAt = Environment.TickCount64;
                 effect ??= new CameraEffect();
                 changed ??= new byte[picture.Length];
                 effect.Apply(picture, changed, _rawSize, look);
@@ -663,7 +671,14 @@ public sealed class CameraPipe : IDisposable
     /// <summary>Pictures per second in the pipe: twice the video, so each video picture gets a fresh one.</summary>
     public static int Rate(int videoFps) => Math.Min(60, videoFps * 2);
 
+    /// <summary>
+    /// The pipe never carries more than this much old time. Each picture says itself to which moment it belongs, so when a busy PC takes
+    /// them too slowly, the old ones are simply left out. Before v0.7.7 every one had to be sent, and the webcam came up to 220 s late.
+    /// </summary>
+    private const double OldestSeconds = 0.3;
+
     private readonly int _rate;
+    private readonly Size _size;
     private readonly NamedPipeServerStream _pipe;
     private readonly CancellationTokenSource _stop = new();
     private readonly byte[] _blank;
@@ -682,6 +697,7 @@ public sealed class CameraPipe : IDisposable
     public CameraPipe(Size size, int videoFps, Func<DateTime, byte[]?> picture, Func<DateTime?> videoStart)
     {
         _rate = Rate(videoFps);
+        _size = size;
         _blank = new byte[size.Width * size.Height * 4];
         _pipe = new NamedPipeServerStream(Name, PipeDirection.Out, 1, PipeTransmissionMode.Byte,
             PipeOptions.Asynchronous, 0, _blank.Length * 2);
@@ -698,36 +714,45 @@ public sealed class CameraPipe : IDisposable
             var start = videoStart() ?? DateTime.UtcNow;
             using var timer = new FineTimer();
             var send = new byte[_blank.Length]; // the camera uses its memory again while FFmpeg still reads
-            bool late = false;
+            var block = CameraStream.Block(_size);
+            await _pipe.WriteAsync(CameraStream.Head(_size), _stop.Token);
+            bool late = false, visible = false;
             for (long n = 0; ; n++)
             {
+                double behind = (DateTime.UtcNow - start - CameraDelay).TotalSeconds - n / (double)_rate;
+                if (n > 0 && behind > OldestSeconds)
+                {
+                    double from = n / (double)_rate;
+                    n += (long)(behind * _rate);
+                    if (visible) MarkVisible(from, n / (double)_rate); // the last picture stays meanwhile
+                }
+                if (n > _rate && behind > MostLate) MostLate = behind;
+                bool isLate = n > _rate && behind > OldestSeconds;
+                if (isLate && !late) TimesLate++;
+                late = isLate;
                 var moment = start.AddSeconds(n / (double)_rate) + CameraDelay;
                 var wait = moment - DateTime.UtcNow;
                 // The very first picture goes at once: FFmpeg does not continue with the screen before it has one.
                 if (n > 0 && wait > TimeSpan.Zero) await timer.WaitAsync(wait, _stop.Token);
-                // A busy FFmpeg takes the pictures late. It still gets the one that belongs to the moment. Before v0.7.6 it got an invisible
-                // one when it was 0.3 s late, so on a slow PC the webcam came and went in the video.
-                bool isLate = n > _rate && wait < TimeSpan.FromMilliseconds(-300);
-                if (isLate && !late) TimesLate++;
-                if (n > _rate && -wait.TotalSeconds > MostLate) MostLate = -wait.TotalSeconds;
-                late = isLate;
                 var picture = pictureAt(moment);
+                visible = picture != null;
                 if (picture != null)
                 {
                     Buffer.BlockCopy(picture, 0, send, 0, send.Length);
-                    MarkVisible(n / (double)_rate);
+                    MarkVisible(n / (double)_rate, (n + 1) / (double)_rate);
                 }
+                CameraStream.SetTime(block, n * 1000 / _rate);
+                await _pipe.WriteAsync(block, _stop.Token);
                 await _pipe.WriteAsync(picture != null ? send : _blank, _stop.Token);
             }
         }
         catch { /* recording ended, or FFmpeg closed the pipe */ }
     }
 
-    private void MarkVisible(double second)
+    private void MarkVisible(double second, double end)
     {
         lock (Visible)
         {
-            double end = second + 1.0 / _rate;
             if (Visible.Count > 0 && second - Visible[^1].To < 0.3) Visible[^1] = (Visible[^1].From, end);
             else Visible.Add((second, end));
         }
@@ -738,6 +763,51 @@ public sealed class CameraPipe : IDisposable
         _stop.Cancel();
         _pipe.Dispose();
     }
+}
+
+/// <summary>
+/// Raw pictures with a time each, as a Matroska stream: the simplest format FFmpeg reads in which a picture can say when it was made.
+/// </summary>
+internal static class CameraStream
+{
+    private static readonly byte[] Open = { 0x01, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF }; // length not known, it has no end
+
+    private static byte[] Item(string id, params byte[][] parts)
+    {
+        var length = new byte[8];
+        System.Buffers.Binary.BinaryPrimitives.WriteInt64BigEndian(length, parts.Sum(p => (long)p.Length) | 1L << 56);
+        return parts.Prepend(length).Prepend(Convert.FromHexString(id)).SelectMany(p => p).ToArray();
+    }
+
+    private static byte[] Number(string id, int value)
+    {
+        var bytes = new byte[4];
+        System.Buffers.Binary.BinaryPrimitives.WriteInt32BigEndian(bytes, value);
+        return Item(id, bytes);
+    }
+
+    private static byte[] Text(string id, string text) => Item(id, System.Text.Encoding.ASCII.GetBytes(text));
+
+    public static byte[] Head(Size size) => new[]
+    {
+        Item("1A45DFA3", Number("4286", 1), Number("42F7", 1), Number("42F2", 4), Number("42F3", 8), Text("4282", "matroska"), Number("4287", 4), Number("4285", 2)),
+        Convert.FromHexString("18538067"), Open,
+        Item("1549A966", Number("2AD7B1", 1000000), Text("4D80", "ApnaRecorder"), Text("5741", "ApnaRecorder")), // times in milliseconds
+        Item("1654AE6B", Item("AE", Number("D7", 1), Number("73C5", 1), Number("83", 1), Text("86", "V_UNCOMPRESSED"),
+            Item("E0", Number("B0", size.Width), Number("BA", size.Height), Text("2EB524", "BGRA"))))
+    }.SelectMany(p => p).ToArray();
+
+    /// <summary>What comes before each picture. Only its time changes.</summary>
+    public static byte[] Block(Size size)
+    {
+        var length = new byte[8];
+        System.Buffers.Binary.BinaryPrimitives.WriteInt64BigEndian(length, 4L + size.Width * size.Height * 4 | 1L << 56);
+        return new[] { Convert.FromHexString("1F43B675"), Open, Item("E7", new byte[8]), Convert.FromHexString("A3"), length, new byte[] { 0x81, 0, 0, 0x80 } }
+            .SelectMany(p => p).ToArray();
+    }
+
+    public static void SetTime(byte[] block, long milliseconds) =>
+        System.Buffers.Binary.BinaryPrimitives.WriteInt64BigEndian(block.AsSpan(4 + 8 + 1 + 8), milliseconds);
 }
 
 /// <summary>
