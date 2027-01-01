@@ -64,6 +64,7 @@ public sealed class MainForm : Form
     private readonly CheckBox _shotCopy = new() { Text = "Also copy", Checked = true, AutoSize = true };
     private readonly Button _shotOpen = new() { Text = "📁 Folder ▾", Width = 100 };
     private string _shotFolder = Screenshot.DefaultFolder;
+    private bool _shotPanels; // side panel, drawing tools and webcam picture are in screenshots
     private bool _shooting;
 
     private readonly TextBox _outputFolder = new() { Width = 440 };
@@ -109,7 +110,7 @@ public sealed class MainForm : Form
     private NotePanel? _note;
     private bool _showCamera = true; // live webcam picture on the screen while recording
 
-    /// <summary>Version from ApnaRecorder.csproj, e.g. 0.7.4.</summary>
+    /// <summary>Version from ApnaRecorder.csproj, e.g. 0.7.5.</summary>
     public static readonly string Version = Application.ProductVersion.Split('+')[0];
     private DateTime _lastZoomRecenterUtc = DateTime.MinValue;
     private readonly System.Windows.Forms.Timer _deviceTimer = new() { Interval = 1200 }; // waits until Windows has finished connecting a device
@@ -189,6 +190,16 @@ public sealed class MainForm : Form
                 _shotFolder = dialog.SelectedPath;
                 _status.Text = "Screenshots are saved in " + _shotFolder;
             });
+            menu.Items.Add(new ToolStripSeparator());
+            var panels = new ToolStripMenuItem("Screenshots while recording: with side panel, drawing tools and webcam picture") { Checked = _shotPanels };
+            panels.Click += (_, _) =>
+            {
+                _shotPanels = !_shotPanels;
+                _status.Text = _shotPanels
+                    ? "Screenshots taken while recording now show the side panel, the drawing tools and the webcam picture too. The video never does."
+                    : "Screenshots show only what is on the screen, without the panels of ApnaRecorder.";
+            };
+            menu.Items.Add(panels);
             menu.Closed += (_, _) => BeginInvoke(menu.Dispose);
             menu.Show(_shotOpen, 0, _shotOpen.Height);
         };
@@ -922,7 +933,7 @@ public sealed class MainForm : Form
                 try { await window.CountAsync(seconds); } finally { window.Remove(); }
             }
             if (hide || seconds > 0) await Task.Delay(excluded ? 80 : 220); // until the windows are really off the screen
-            picture = Screenshot.Take(kind);
+            picture = Screenshot.Take(kind, _shotPanels);
         }
         catch (Exception ex) { problem = ex.Message; }
         finally
@@ -1069,19 +1080,27 @@ public sealed class MainForm : Form
 
     // --------------------------------------------------------------- history
 
-    private void RefreshHistory()
+    private int _historyNumber;
+
+    private async void RefreshHistory()
     {
-        _history.Items.Clear();
-        try
+        int number = ++_historyNumber;
+        string folder = _outputFolder.Text;
+        // A sleeping or slow drive must not stop the window.
+        var items = await Task.Run(() =>
         {
-            if (!Directory.Exists(_outputFolder.Text)) return;
-            foreach (var file in new DirectoryInfo(_outputFolder.Text)
-                         .GetFiles("*.mp4").OrderByDescending(f => f.LastWriteTime).Take(50))
+            try
             {
-                _history.Items.Add($"{file.Name}   ({file.Length / 1024.0 / 1024.0:0.0} MB, {file.LastWriteTime:g})");
+                return new DirectoryInfo(folder).GetFiles("*.mp4").OrderByDescending(f => f.LastWriteTime).Take(50)
+                    .Select(file => (object)$"{file.Name}   ({file.Length / 1024.0 / 1024.0:0.0} MB, {file.LastWriteTime:g})").ToArray();
             }
-        }
-        catch { /* folder may not exist yet */ }
+            catch { return Array.Empty<object>(); } // folder may not exist yet
+        });
+        if (IsDisposed || number != _historyNumber) return;
+        _history.BeginUpdate();
+        _history.Items.Clear();
+        _history.Items.AddRange(items);
+        _history.EndUpdate();
     }
 
     private void OpenSelectedRecording()
@@ -1113,9 +1132,22 @@ public sealed class MainForm : Form
             files.AddRange(dialog.FileNames);
         }
         var editor = new EditorForm(_ffmpegPath, _encoder, files, _micDevice.SelectedIndex > 0 ? _mics[_micDevice.SelectedIndex - 1].Id : null);
-        editor.Exported += _ => RefreshHistory();
+        editor.Exported += _ => { if (!IsDisposed) RefreshHistory(); };
+        editor.FormClosed += (_, _) =>
+        {
+            if (!_minimizedForEditor || _engine != null || _busy || Application.OpenForms.OfType<EditorForm>().Any(f => f != editor)) return;
+            _minimizedForEditor = false;
+            if (WindowState != FormWindowState.Minimized) return;
+            WindowState = FormWindowState.Normal;
+            Activate();
+        };
         editor.Show();
+        if (_engine != null || _busy) return; // it belongs to the recording now
+        if (WindowState != FormWindowState.Minimized) { _minimizedForEditor = true; WindowState = FormWindowState.Minimized; }
+        editor.Activate();
     }
+
+    private bool _minimizedForEditor; // it comes back when the editor is closed
 
     private void OpenFolder()
     {
@@ -1154,6 +1186,7 @@ public sealed class MainForm : Form
         public int ShotDelay { get; set; }
         public bool ShotCopy { get; set; } = true;
         public string ShotFolder { get; set; } = "";
+        public bool ShotPanels { get; set; }
         public CaptureMethod PreferredMethod { get; set; } = CaptureMethod.Auto;
         /// <summary>The PC check of another version says nothing about this one.</summary>
         public string PreferredFor { get; set; } = "";
@@ -1197,6 +1230,7 @@ public sealed class MainForm : Form
                 ShotDelay = _shotDelay.SelectedIndex,
                 ShotCopy = _shotCopy.Checked,
                 ShotFolder = _shotFolder,
+                ShotPanels = _shotPanels,
                 PreferredMethod = _preferredMethod,
                 PreferredFor = Version,
                 PointerShape = _pointerLook.Shape,
@@ -1245,6 +1279,7 @@ public sealed class MainForm : Form
             _shotKind.SelectedIndex = Math.Clamp(saved.ShotKind, 0, _shotKind.Items.Count - 1);
             _shotDelay.SelectedIndex = Math.Clamp(saved.ShotDelay, 0, _shotDelay.Items.Count - 1);
             _shotCopy.Checked = saved.ShotCopy;
+            _shotPanels = saved.ShotPanels;
             if (!string.IsNullOrWhiteSpace(saved.ShotFolder)) _shotFolder = saved.ShotFolder;
             if (saved.PreferredFor == Version) _preferredMethod = saved.PreferredMethod;
             if (Enum.IsDefined(saved.PointerShape))
@@ -1587,6 +1622,15 @@ public sealed class MainForm : Form
         }
         else
         {
+            // The editors would end together with this window, and the changes would be lost without a question.
+            foreach (var editor in Application.OpenForms.OfType<EditorForm>().ToList())
+            {
+                if (editor.WindowState == FormWindowState.Minimized) editor.WindowState = FormWindowState.Normal;
+                editor.Activate();
+                editor.Close();
+                if (!editor.IsDisposed) { e.Cancel = true; return; }
+            }
+            try { Task.WaitAll(EditorForm.Ending.ToArray(), 3000); } catch { /* cancelled */ } // removes unfinished files
             SaveSettings();
             _prepareTimer.Stop();
             _preparing?.Cancel();
