@@ -74,6 +74,9 @@ public sealed class CameraEffect
         catch (Exception ex) { Problem = ex.Message; }
     }
 
+    /// <summary>A person was in the last picture.</summary>
+    public bool PersonFound { get; private set; }
+
     /// <summary>Forget the last person, for example after the effect was off.</summary>
     public void Reset() => _hasMask = false;
 
@@ -117,6 +120,9 @@ public sealed class CameraEffect
                 _mask[i] = p;
             }
             _hasMask = true;
+            int covered = 0;
+            foreach (float p in _mask) if (p > 0.5f) covered++;
+            PersonFound = covered > _mask.Length * 0.012;
         }
         catch (Exception ex) { Problem = ex.Message; Array.Clear(_mask); }
     }
