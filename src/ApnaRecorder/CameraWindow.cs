@@ -7,7 +7,7 @@ namespace ApnaRecorder;
 /// <summary>
 /// Live webcam picture on the screen while recording. Shows exactly the pictures that go into
 /// the video: same background, same size, not mirrored. Windows leaves this window
-/// out of the recording, so the webcam is never in the video twice.
+/// out of the recording, so the webcam is not in the video twice, unless the user wants all panels there.
 /// Can be dragged; the small x hides it. Never takes the keyboard focus.
 /// </summary>
 public sealed class CameraWindow : FloatingPanel
@@ -106,6 +106,15 @@ public sealed class CameraWindow : FloatingPanel
         finally { Monitor.Exit(_bitmap); }
     }
 
+    private bool _waiting;
+
+    /// <summary>The camera pauses for some seconds and its last picture stays. A small sign tells the user; it is not in the video.</summary>
+    public bool Waiting
+    {
+        get => _waiting;
+        set { if (_waiting == value) return; _waiting = value; Invalidate(); }
+    }
+
     private void NewPicture()
     {
         if (IsDisposed) return;
@@ -125,6 +134,13 @@ public sealed class CameraWindow : FloatingPanel
         try { lock (_bitmap) if (!_closed) g.DrawImage(_bitmap, new Rectangle(Point.Empty, ClientSize)); }
         catch (Exception ex) { if (!_noted) { _noted = true; Diary.Add("Webcam window: " + ex.Message); } }
         g.Restore(state);
+        if (!_waiting) return;
+        // In the middle of the lower edge: a round picture has no corners.
+        var sign = new RectangleF(_design.Width / 2 - 46, _design.Height - 26, 92, 18);
+        using (var path = Rounded(sign, 8))
+        using (var back = new SolidBrush(Color.FromArgb(170, 20, 20, 24))) g.FillPath(back, path);
+        using (var dot = new SolidBrush(Color.Orange)) g.FillEllipse(dot, sign.X + 8, sign.Y + 6, 6, 6);
+        DrawText(g, "Camera...", new RectangleF(sign.X + 14, sign.Y, sign.Width - 18, sign.Height), 10.5f, Color.White);
     }
 
     protected override void Dispose(bool disposing)
