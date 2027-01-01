@@ -22,7 +22,9 @@ public static class CaptureCommand
 {
     // Prints the clock time of the first captured frame to the log, so audio can be
     // lined up exactly. Print level 16 = "error", because the log level is "error".
-    private const string FirstFrameClock = "setpts='if(eq(N,0),PTS+0*print(time(0),16),PTS)'";
+    // Then again for every 15th, so the app knows how many pictures really come from the screen.
+    private const string FirstFrameClock = "setpts='if(mod(N,15),PTS,PTS+0*print(time(0),16))'";
+    public const int CountEvery = 15;
 
     // The GPU video processor writes BT.601 limited range; swscale is told to write BT.709.
     private const string GpuColour = "setparams=range=tv:colorspace=smpte170m:color_primaries=bt709:color_trc=bt709,setsar=1";
@@ -77,7 +79,10 @@ public static class CaptureCommand
         var sb = new StringBuilder("-hide_banner -loglevel error -nostats -progress pipe:1 -y ");
         bool webcam = s.WebcamEnabled && s.WebcamPipeName != null;
         string gpuConvert = $"scale_d3d11=width={w}:height={h}:format=nv12";
-        string cpuConvert = $"scale={w}:{h}:flags=bilinear:out_color_matrix=bt709:out_range=tv,format={pix},{CpuColour}";
+        // Same size and the PC is too slow: taking one colour for each 2x2 pixels instead of their mean saves a third of this work.
+        // Coloured thin lines get a little less exact, text stays as sharp.
+        string how = s.SaveWork && s.SourceSize.Width == w && s.SourceSize.Height == h ? "neighbor" : "bilinear";
+        string cpuConvert = $"scale={w}:{h}:flags={how}:out_color_matrix=bt709:out_range=tv,format={pix},{CpuColour}";
         // Steps that hold pictures of the graphics card, and the steps after them.
         var (onGpu, after) = method switch
         {
@@ -94,6 +99,10 @@ public static class CaptureCommand
         // after the screen, so further down the first picture would already be old. GDI is normal memory anyway.
         // Also without a pipe name: the tests that choose the capture method must run the same command.
         bool inSource = s.WebcamEnabled && method != CaptureMethod.Gdi;
+        // FFmpeg pauses an input while it waits for another one. The screen waits about 0.1 s for each webcam picture, and a capture that
+        // is paused loses pictures: with a webcam only a quarter of them came at 60 per second, on every PC. This option (our patch 0007)
+        // says that the inputs are live, and lets 16 pictures wait. Not without a webcam: pictures on the graphics card are only 8.
+        if (webcam) sb.Append("-thread_queue_size 16 ");
         AppendScreenInput(sb, s, method, w, h, inSource ? $",{FirstFrameClock},{onGpu}".TrimEnd(',') : "");
         string chain = inSource ? after : $"{FirstFrameClock},{onGpu}{after}";
 
@@ -103,8 +112,8 @@ public static class CaptureCommand
         if (webcam)
         {
             var cam = WebcamBox(s);
-            sb.Append($"-probesize 32 -analyzeduration 0 -f rawvideo -pixel_format bgra -video_size {cam.Width}x{cam.Height} " +
-                      $"-framerate {CameraPipe.Rate(s.Fps)} -i \\\\.\\pipe\\{s.WebcamPipeName} ");
+            sb.Append($"-probesize 32 -analyzeduration 0 -f matroska " + // raw pictures, each with its own time
+                      $"-i \\\\.\\pipe\\{s.WebcamPipeName} ");
             sb.Append($"-filter_complex \"[0:v]{chain}[bg];" +
                       $"[1:v]setsar=1,format=yuva420p[cam];" +
                       $"[bg][cam]overlay={cam.X}:{cam.Y}:format=yuv420:eof_action=repeat,format={pix}{pointer}[v]\" -map \"[v]\" ");
@@ -119,10 +128,16 @@ public static class CaptureCommand
         sb.Append(EncoderArgs(s, w, h));
         if (seconds is { } limit) sb.Append(CultureInfo.InvariantCulture, $"-t {limit:0.###} ");
         // If the PC loses power, everything up to the last few seconds stays playable.
-        sb.Append("-an -flush_packets 1 -movflags +hybrid_fragmented ");
+        sb.Append($"-an -video_track_timescale {TimeScale} -flush_packets 1 -movflags +hybrid_fragmented ");
         sb.Append(Ffmpeg.Quote(outputPath));
         return sb.ToString();
     }
+
+    /// <summary>
+    /// Units per second in every video file. Parts with different pictures per second can only be joined when they count time the same way:
+    /// FFmpeg would choose 15360 for 60 and 30 pictures, but 10240 for 20, and a part would run at the wrong speed.
+    /// </summary>
+    public const int TimeScale = 15360;
 
     /// <summary>Same encoder settings for capture and for zoom rendering, so the parts can be joined without re-encoding.</summary>
     public static string EncoderArgs(RecordingSettings s, int w, int h)
