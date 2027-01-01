@@ -23,7 +23,34 @@ internal static class Program
         Application.SetHighDpiMode(HighDpiMode.PerMonitorV2);
         Application.EnableVisualStyles();
         Application.SetCompatibleTextRenderingDefault(false);
+        // Clicks come first: the preview and the saving of the editor use every processor core.
+        Thread.CurrentThread.Priority = ThreadPriority.AboveNormal;
+        WatchErrors();
+        Diary.WatchWindows();
         Application.Run(new MainForm());
         return 0;
+    }
+
+    /// <summary>An unexpected error ends neither a recording nor an edit: it is noted, and the work goes on.</summary>
+    private static void WatchErrors()
+    {
+        bool shown = false;
+        Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
+        Application.ThreadException += (_, e) =>
+        {
+            Diary.Add("Error: " + Short(e.Exception));
+            // One window is enough, and none while recording: it would be in the video.
+            if (shown || Application.OpenForms.OfType<OverlayBar>().Any()) return;
+            shown = true;
+            MessageBox.Show("Something did not work: " + e.Exception.Message + "\n\nYou can go on working. Details are in \"Last recording report\".",
+                "ApnaRecorder", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        };
+        AppDomain.CurrentDomain.UnhandledException += (_, e) => Diary.AddLast("The app ended: " + (e.ExceptionObject is Exception ex ? Short(ex) : "unknown"));
+    }
+
+    private static string Short(Exception ex)
+    {
+        var text = $"{ex.GetType().Name}: {ex.Message} {ex.StackTrace}".ReplaceLineEndings(" ");
+        return text.Length > 900 ? text[..900] : text;
     }
 }
