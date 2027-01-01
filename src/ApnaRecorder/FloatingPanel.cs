@@ -268,6 +268,41 @@ public abstract class FloatingPanel : Form
         }
     }
 
+    /// <summary>
+    /// The panel exactly as it is on the screen, for a screenshot. Windows leaves it out of every picture of the screen, so it
+    /// paints itself once more with the same code. In a running recording it stays invisible.
+    /// </summary>
+    public void PaintInto(Graphics target, Point place)
+    {
+        using var picture = new Bitmap(Math.Max(1, Width), Math.Max(1, Height), System.Drawing.Imaging.PixelFormat.Format32bppPArgb);
+        var (pressed, hover) = (_pressed, _hover);
+        (_pressed, _hover) = (null, null); // the button that took the screenshot
+        try
+        {
+            using var g = Graphics.FromImage(picture);
+            g.Clear(BackColor);
+            Draw(g, _scale);
+        }
+        finally { (_pressed, _hover) = (pressed, hover); }
+        var before = target.Save();
+        target.TranslateTransform(place.X, place.Y);
+        target.SmoothingMode = SmoothingMode.AntiAlias;
+        target.PixelOffsetMode = PixelOffsetMode.Half;
+        using var brush = new TextureBrush(picture, WrapMode.Clamp);
+        using var shape = Outline();
+        target.FillPath(brush, shape);
+        target.Restore(before);
+    }
+
+    /// <summary>The visible shape in real pixels. Windows 11 rounds the corners of the panels.</summary>
+    protected virtual GraphicsPath Outline()
+    {
+        var path = new GraphicsPath();
+        if (Environment.OSVersion.Version.Build < 22000) { path.AddRectangle(new Rectangle(Point.Empty, Size)); return path; }
+        path.Dispose();
+        return Rounded(new RectangleF(0, 0, Width, Height), 8 * _scale);
+    }
+
     private static Color Blend(Color c, float white) => Color.FromArgb(
         (int)(c.R + (255 - c.R) * white), (int)(c.G + (255 - c.G) * white), (int)(c.B + (255 - c.B) * white));
 
