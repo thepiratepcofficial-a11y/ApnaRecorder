@@ -1,6 +1,6 @@
 # ApnaRecorder — free HD screen recorder for Windows
 
-Current version: **0.7.6**
+Current version: **0.7.7**
 
 A professional, lightweight screen recorder for Windows 10/11 that is
 **completely free and open source**: no licence key, no subscription, no
@@ -78,8 +78,24 @@ not built yet.
 | A webcam that hangs is started again by itself during the recording | v0.7.5 |
 | The webcam never leaves the video: in every pause of the camera its last picture stays, and a busy PC no longer makes it vanish | v0.7.6 |
 | Two ticks: side panel, drawing tools, live webcam window and countdown in the screenshot (on) and in the video (off) | v0.7.6 |
+| The recording watches itself: when the picture stops, a message appears at once and the capture starts again; the sound goes on meanwhile | v0.7.7 |
+| Slow PCs: fewer pictures per second by itself (60, 30, 20, 15) before the picture stops, and a note before the recording | v0.7.7 |
 | Editor: more video lanes, blur that follows a moving thing, keyframes, green screen, automatic captions, silence removal, speed ramps | Roadmap |
 | Keyboard keystroke display | Considered only as an opt-in tutorial aid; passwords/sensitive input are never recorded |
+
+## System requirements
+
+| | Minimum | Recommended |
+|---|---|---|
+| Windows | 10 64-bit, version 1809 | 11 64-bit |
+| Processor | 2 cores / 4 threads, about Intel Core i3/i5 of the 6th generation or the same from AMD | 4 cores / 8 threads, Intel 8th generation, AMD Ryzen 3000 or newer |
+| Memory | 4 GB (close the browser) | 8 GB or more |
+| Graphics | In the processor, shared memory: Intel HD with Quick Sync, AMD Radeon. Current driver from Intel, AMD or NVIDIA. **No separate card needed** | The same, newer |
+| Free disk space | 10 GB, hard disk is enough | SSD |
+| Records | 1080p, 30 fps | 1080p, 60 fps |
+
+These are estimates. "Check my PC" measures a PC exactly. On a slower one ApnaRecorder lowers size and pictures per second by itself, and
+in the editor the preview shows fewer pictures per second and saving a video takes longer.
 
 ## Download and use
 
