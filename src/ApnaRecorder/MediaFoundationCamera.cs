@@ -101,8 +101,11 @@ public static unsafe class MediaFoundationCamera
     }
 
     /// <summary>Delivers pictures of <paramref name="size"/> until <paramref name="stop"/> says so or the camera ends.</summary>
-    public static void Play(string link, Size size, Action<byte[]> picture, Func<bool> stop)
+    /// <param name="opened">Gets a function that turns the camera off from another thread, for a driver that hangs.</param>
+    public static void Play(string link, Size size, Action<byte[]> picture, Func<bool> stop, Action<Action>? opened = null)
     {
+        var gate = new object();
+        bool closed = false;
         IntPtr source = IntPtr.Zero, reader = IntPtr.Zero, attributes = IntPtr.Zero;
         try
         {
@@ -119,6 +122,11 @@ public static unsafe class MediaFoundationCamera
             Check(MFCreateAttributes(out attributes, 1), "MFCreateAttributes");
             Check(SetUInt32(attributes, EnableVideoProcessing, 1), "SetUINT32");
             Check(MFCreateSourceReaderFromMediaSource(source, attributes, out reader), "The camera could not be read");
+            var camera = source;
+            opened?.Invoke(() =>
+            {
+                lock (gate) if (!closed) ((delegate* unmanaged[Stdcall]<IntPtr, int>)Function(camera, 12))(camera); // Shutdown
+            });
             ChooseMode(reader);
             Check(MFCreateMediaType(out var rgb), "MFCreateMediaType");
             try
@@ -132,6 +140,7 @@ public static unsafe class MediaFoundationCamera
         }
         finally
         {
+            lock (gate) closed = true;
             Release(reader);
             Release(attributes);
             if (source != IntPtr.Zero)
