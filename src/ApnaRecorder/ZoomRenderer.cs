@@ -176,7 +176,7 @@ public static class ZoomRenderer
         await File.WriteAllTextAsync(graphFile, graph.ToString());
         await RunOrThrow(ffmpeg, $"-hide_banner -loglevel error -nostats -progress pipe:1 -y -i {Ffmpeg.Quote(piece.File)} {mask}" +
             $"-/filter_complex {Ffmpeg.Quote(graphFile)} -map \"[v]\" -fps_mode cfr -r {s.Fps} " +
-            $"{CaptureCommand.EncoderArgs(s, w, h)}-an {Ffmpeg.Quote(piece.Rendered!)}", progress);
+            $"{CaptureCommand.EncoderArgs(s, w, h)}-an -video_track_timescale {CaptureCommand.TimeScale} {Ffmpeg.Quote(piece.Rendered!)}", progress);
     }
 
     private static string EnableDuring(List<(double From, double To)> times, double pieceStart) => Sum(times.Select(v =>
