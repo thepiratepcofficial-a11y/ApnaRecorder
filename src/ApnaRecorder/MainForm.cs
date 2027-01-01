@@ -19,6 +19,7 @@ public sealed class MainForm : Form
     private readonly Label _regionLabel = new() { Text = "No area selected", AutoSize = true };
 
     private readonly ComboBox _quality = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 220 };
+    private readonly Label _slowPc = new() { AutoSize = true, Font = new Font("Segoe UI", 8), ForeColor = Color.FromArgb(190, 90, 0), UseMnemonic = false };
     private readonly ComboBox _fps = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 100 };
     private readonly ComboBox _resolution = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 220 };
     private readonly CheckBox _cursor = new() { Text = "🖱 Record mouse pointer", Checked = true, AutoSize = true };
@@ -112,7 +113,7 @@ public sealed class MainForm : Form
     private NotePanel? _note;
     private bool _showCamera = true; // live webcam picture on the screen while recording
 
-    /// <summary>Version from ApnaRecorder.csproj, e.g. 0.7.6.</summary>
+    /// <summary>Version from ApnaRecorder.csproj, e.g. 0.7.7.</summary>
     public static readonly string Version = Application.ProductVersion.Split('+')[0];
     private DateTime _lastZoomRecenterUtc = DateTime.MinValue;
     private readonly System.Windows.Forms.Timer _deviceTimer = new() { Interval = 1200 }; // waits until Windows has finished connecting a device
@@ -316,6 +317,8 @@ public sealed class MainForm : Form
         _resolution.Items.AddRange(new object[] { "Native resolution", "Up to Full HD 1080p", "Up to HD 720p", "Up to 480p" });
         _resolution.SelectedIndex = 0;
         Row(_quality, _fps, _resolution);
+        _slowPc.Location = new Point(16, y - 17); // in the gap below the row, empty on most PCs
+        Controls.Add(_slowPc);
         _zoomFactor.Items.AddRange(new object[] { "Zoom 1.5x", "Zoom 2x", "Zoom 3x" });
         _zoomFactor.SelectedIndex = 0; // gentle 1.5x default
         Row(_cursor, _highlight, _pointer);
@@ -686,6 +689,7 @@ public sealed class MainForm : Form
             if (_ffmpegPath == null) return;
 
             var settings = BuildSettings();
+            _chosenFps = settings.Fps;
             SaveSettings();
             _start.Enabled = false;
             if (_minimizeOnStart.Checked) WindowState = FormWindowState.Minimized; // at once, so it is clear that something happens
@@ -700,6 +704,10 @@ public sealed class MainForm : Form
             {
                 if (!engine.MayHoldOldPointer) return;
                 try { BeginInvoke(() => { _ = ScreenRefresh.RunAsync(settings.Area); }); } catch (InvalidOperationException) { /* closing */ }
+            };
+            engine.Notice += (text, important) =>
+            {
+                try { BeginInvoke(() => { if (_engine == engine) ShowNote(text, important ? 15000 : 10000); }); } catch (InvalidOperationException) { /* closing */ }
             };
             _starting = _stop.Enabled = true; // Stop cancels
             await engine.StartAsync(settings, (tests, camera) => CountDownAsync(settings, engine, tests, camera));
@@ -759,6 +767,8 @@ public sealed class MainForm : Form
         finally { _busy = _starting = _cancelStart = false; }
     }
 
+    private int _chosenFps; // the recording may use fewer when the PC is too slow
+
     /// <summary>Counts down while the webcam wakes up. Normally the tests were done before; if not, "Preparing..." is shown first.</summary>
     private async Task CountDownAsync(RecordingSettings settings, RecorderEngine engine, Task tests, Task camera)
     {
@@ -805,10 +815,23 @@ public sealed class MainForm : Form
         if (_preparing != null || _busy || _engine != null || _ffmpegPath == null || _encoder == null || !_checkPc.Enabled) return;
         RecordingSettings settings;
         try { settings = BuildSettings(); } catch { return; } // no area or window chosen yet
+        ShowFit(settings);
         var cancel = _preparing = new CancellationTokenSource();
         try { await Ffmpeg.PrepareAsync(_ffmpegPath, settings, cancel.Token); }
         catch { /* cancelled by a start, or it is tested at the start */ }
         finally { _preparing = null; cancel.Dispose(); }
+    }
+
+    /// <summary>Says before the recording that this PC cannot hold the chosen pictures per second.</summary>
+    private void ShowFit(RecordingSettings settings)
+    {
+        var s = settings.Clone();
+        s.MaxHeight = PcFit.Height(s);
+        int fits = Ffmpeg.KnownMethod(settings.Clone()) is { } method ? PcFit.Fps(s, method) : settings.Fps;
+        var (w, h) = CaptureCommand.TargetSize(s);
+        string text = fits < settings.Fps || s.MaxHeight != settings.MaxHeight
+            ? $"Set for this PC: records {w} x {h}, {fits} fps, so the picture does not stop. \"Check my PC\" measures again." : "";
+        if (_slowPc.Text != text) _slowPc.Text = text;
     }
 
     private void ScreensChanged()
@@ -1056,18 +1079,19 @@ public sealed class MainForm : Form
     private void UpdateTimer()
     {
         if (_engine == null) return;
-        _ = RestartCaptureAsync(_engine);
         var t = _engine.Elapsed;
         _timer.Text = $"{(int)t.TotalHours:00}:{t.Minutes:00}:{t.Seconds:00}";
         _timer.ForeColor = _engine.IsPaused ? Color.Gray : Color.Red;
         if (!_pauseBusy) _bar?.SetTimer(t, _engine.IsPaused);
         ShowCameraState(_engine);
         _bar?.SetLevels(_engine.MicLevel, _engine.SystemLevel);
-        _bar?.SetSlow(_engine.IsFallingBehind);
+        if (_engine.PictureStopped) _bar?.SetProblem("NO PICTURE", true);
+        else _bar?.SetProblem(_engine.IsFallingBehind ? "PC SLOW" : _engine.Fps < _chosenFps ? $"{_engine.Fps} FPS" : "", false);
         if (_tray != null && _engine.IsRecording)
         {
             // Changing the tray text waits for Explorer, so do it only when something changed.
-            var text = _engine.IsPaused ? "ApnaRecorder - paused" : "ApnaRecorder - recording";
+            var text = _engine.IsPaused ? "ApnaRecorder - paused" : _engine.PictureStopped ? "ApnaRecorder - NO PICTURE, starting it again"
+                : _engine.Fps < _chosenFps ? $"ApnaRecorder - recording, PC slow: {_engine.Fps} fps" : "ApnaRecorder - recording";
             if (_tray.Text != text) _tray.Text = text;
         }
 
@@ -1075,16 +1099,6 @@ public sealed class MainForm : Form
         if (_engine.IsZoomed && _zoomFollow.Checked &&
             DateTime.UtcNow - _lastZoomRecenterUtc > TimeSpan.FromSeconds(0.8) && _engine.FollowZoom(Cursor.Position))
             _lastZoomRecenterUtc = DateTime.UtcNow;
-    }
-
-    private async Task RestartCaptureAsync(RecorderEngine engine)
-    {
-        try
-        {
-            if (await engine.RestartIfCaptureEndedAsync())
-                _status.Text = "Windows interrupted the capture (lock screen, admin prompt or new resolution). Recording continues.";
-        }
-        catch (Exception ex) { _status.Text = "Capture was interrupted: " + ex.Message; }
     }
 
     // --------------------------------------------------------------- history
