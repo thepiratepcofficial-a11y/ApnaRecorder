@@ -50,8 +50,8 @@ public sealed class OverlayBar : FloatingPanel
         Buttons.Add(new PanelButton
         {
             Bounds = new RectangleF(Edge, y, ButtonWidth, SlimHeight), Click = () => ViewClicked?.Invoke(),
-            Back = () => _view && _cam == Cam.On ? Green : Normal,
-            Draw = (g, r) => DrawText(g, _view ? "View ON" : "View", r, 10.5f, _cam == Cam.On ? Color.White : Color.Gray)
+            Back = () => _view && _cam != Cam.Off ? Green : Normal,
+            Draw = (g, r) => DrawText(g, _view ? "View ON" : "View", r, 10.5f, _cam != Cam.Off ? Color.White : Color.Gray)
         });
         y += SlimHeight + 4;
         Add(() => _drawing ? "Draw ON" : "Draw", PencilIcon, () => _drawing ? Green : Normal, () => DrawClicked?.Invoke());
