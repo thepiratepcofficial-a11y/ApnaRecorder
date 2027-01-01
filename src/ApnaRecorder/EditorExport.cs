@@ -78,14 +78,24 @@ public sealed class EditExport
             return;
         }
         var soundFile = Path.Combine(_folder, "sound.m4a");
-        var soundTask = sound ? SoundAsync(soundFile, "m4a", s => soundPart = Math.Clamp(s / length, 0, 1)) : Task.CompletedTask;
+        using var failed = CancellationTokenSource.CreateLinkedTokenSource(_ct);
+        var soundTask = sound ? SoundAsync(soundFile, "m4a", s => soundPart = Math.Clamp(s / length, 0, 1), failed.Token) : Task.CompletedTask;
 
         List<Piece> pieces;
-        try { pieces = await PicturesAsync(_options.Encoder, () => soundPart); }
-        catch (InvalidOperationException) when (_options.Encoder != "libopenh264" && !_ct.IsCancellationRequested)
+        try
         {
-            // Hardware encoders refuse unusual picture sizes; the software encoder takes everything.
-            pieces = await PicturesAsync("libopenh264", () => soundPart);
+            try { pieces = await PicturesAsync(_options.Encoder, () => soundPart); }
+            catch (InvalidOperationException) when (_options.Encoder != "libopenh264" && !_ct.IsCancellationRequested)
+            {
+                // Hardware encoders refuse unusual picture sizes; the software encoder takes everything.
+                pieces = await PicturesAsync("libopenh264", () => soundPart);
+            }
+        }
+        catch
+        {
+            failed.Cancel(); // or it goes on writing into a folder that is being deleted
+            try { await soundTask; } catch { /* the first problem is the one to show */ }
+            throw;
         }
         await soundTask;
 
@@ -242,7 +252,7 @@ public sealed class EditExport
         p.File = file;
     }
 
-    private async Task SoundAsync(string output, string format, Action<double> progress)
+    private async Task SoundAsync(string output, string format, Action<double> progress, CancellationToken? ct = null)
     {
         var folder = Path.Combine(_folder, "sound");
         Directory.CreateDirectory(folder);
@@ -255,12 +265,12 @@ public sealed class EditExport
             _ => $"-c:a aac -b:a {(_options.IsSound ? 192 : 160)}k -movflags +faststart -f ipod"
         };
         await FfmpegAsync("-hide_banner -loglevel error -nostats -progress pipe:1 -y " + graph.Inputs + graph.FilterArgs("filter.txt") +
-                       $"-map \"[a]\" -vn {codec} {Ffmpeg.Quote(output)}", folder, null, progress);
+                       $"-map \"[a]\" -vn {codec} {Ffmpeg.Quote(output)}", folder, ct, progress);
     }
 
     private async Task FfmpegAsync(string args, string? folder = null, CancellationToken? ct = null, Action<double>? progress = null)
     {
-        var (exit, log) = await Ffmpeg.RunAsync(_ffmpeg, args, TimeSpan.FromHours(12), ct ?? _ct, progress, folder);
+        var (exit, log) = await Ffmpeg.RunAsync(_ffmpeg, args, TimeSpan.FromHours(12), ct ?? _ct, progress, folder, background: true);
         if (exit != 0) throw new InvalidOperationException(log.Length > 1200 ? log[^1200..] : log);
     }
 }
