@@ -894,6 +894,13 @@ public sealed class EditorForm : Form
             finally { await CleanAsync(temp, folder); }
         });
         Ending.Add(work);
+        void Held(bool hold)
+        {
+            try { BeginInvoke(() => { if (_exporting == cancel && _cancel.Enabled) _saving.Text = hold ? "Waits until the recording ends" : "Saving..."; }); }
+            catch (InvalidOperationException) { /* window closed */ }
+        }
+        Ffmpeg.HoldChanged += Held;
+        if (Ffmpeg.HoldExports) Held(true);
         try
         {
             var (file, copied) = await work;
@@ -917,6 +924,7 @@ public sealed class EditorForm : Form
         }
         finally
         {
+            Ffmpeg.HoldChanged -= Held;
             Ending.Remove(work);
             if (_exporting == cancel) _exporting = null;
             if (!IsDisposed) UpdateButtons();
