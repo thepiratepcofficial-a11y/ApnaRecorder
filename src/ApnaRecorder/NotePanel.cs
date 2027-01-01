@@ -12,6 +12,7 @@ public sealed class NotePanel : FloatingPanel
     private readonly System.Windows.Forms.Timer _close = new();
 
     protected override SizeF DesignSize => _size;
+    protected override bool MayBeSeen => false;
     protected override Point Home(Rectangle area, Size size, int margin) => new(area.Left + (area.Width - size.Width) / 2, area.Top + margin);
 
     public NotePanel(string text, int milliseconds = 7000)
