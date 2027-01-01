@@ -1,0 +1,97 @@
+ffmpeg: inputs that are live are never paused.
+
+Since FFmpeg 7 an input is paused while the filters wait for another one. A screen capture or a webcam that is paused
+loses pictures: with a webcam, whose pictures come about 0.1 s later than those of the screen, only 15 of 60 pictures
+per second were captured, on every PC. "-thread_queue_size N" before an input now means: it is live, pause no input, and
+up to N packets may wait for each decoder. Without the option nothing changes.
+
+diff --git a/fftools/ffmpeg_demux.c b/fftools/ffmpeg_demux.c
+index 5409dcd..a01b7b1 100644
+--- a/fftools/ffmpeg_demux.c
++++ b/fftools/ffmpeg_demux.c
+@@ -2345,6 +2345,8 @@ int ifile_open(const OptionsContext *o, const char *filename, Scheduler *sch)
+     if (ret < 0)
+         return ret;
+     d->sch = sch;
++    if (o->thread_queue_size > 0)
++        sch_set_live(sch, o->thread_queue_size);
+ 
+     if (stop_time != INT64_MAX && recording_time != INT64_MAX) {
+         stop_time = INT64_MAX;
+diff --git a/fftools/ffmpeg_opt.c b/fftools/ffmpeg_opt.c
+index 265bfba..e11716a 100644
+--- a/fftools/ffmpeg_opt.c
++++ b/fftools/ffmpeg_opt.c
+@@ -1802,9 +1802,9 @@ const OptionDef options[] = {
+     { "disposition",         OPT_TYPE_STRING, OPT_PERSTREAM | OPT_OUTPUT | OPT_EXPERT,
+         { .off = OFFSET(disposition) },
+         "disposition", "" },
+-    { "thread_queue_size",   OPT_TYPE_INT,  OPT_OFFSET | OPT_EXPERT | OPT_OUTPUT,
++    { "thread_queue_size",   OPT_TYPE_INT,  OPT_OFFSET | OPT_EXPERT | OPT_OUTPUT | OPT_INPUT,
+         { .off = OFFSET(thread_queue_size) },
+-        "set the maximum number of queued packets per stream on the muxer" },
++        "set the maximum number of queued packets per stream on the muxer; for an input: it is live, never pause it" },
+     { "find_stream_info",    OPT_TYPE_BOOL, OPT_INPUT | OPT_EXPERT | OPT_OFFSET,
+         { .off = OFFSET(find_stream_info) },
+         "read and decode the streams to fill missing information with heuristics" },
+diff --git a/fftools/ffmpeg_sched.c b/fftools/ffmpeg_sched.c
+index e9b57ed..4278b71 100644
+--- a/fftools/ffmpeg_sched.c
++++ b/fftools/ffmpeg_sched.c
+@@ -309,6 +309,8 @@ struct Scheduler {
+     pthread_mutex_t     schedule_lock;
+ 
+     atomic_int_least64_t last_dts;
++
++    unsigned            live_queue;     ///< not 0: live inputs, they are never choked
+ };
+ 
+ /**
+@@ -715,6 +717,11 @@ static const AVClass sch_demux_class = {
+     .parent_log_context_offset = offsetof(SchDemux, task.func_arg),
+ };
+ 
++void sch_set_live(Scheduler *sch, unsigned queue_size)
++{
++    sch->live_queue = FFMAX(sch->live_queue, queue_size);
++}
++
+ int sch_add_demux(Scheduler *sch, SchThreadFunc func, void *ctx)
+ {
+     const unsigned idx = sch->nb_demux;
+@@ -799,7 +806,7 @@ int sch_add_dec(Scheduler *sch, SchThreadFunc func, void *ctx, int send_end_ts)
+     if (ret < 0)
+         return ret;
+ 
+-    ret = queue_alloc(&dec->queue, 1, 0, QUEUE_PACKETS);
++    ret = queue_alloc(&dec->queue, 1, sch->live_queue, QUEUE_PACKETS);
+     if (ret < 0)
+         return ret;
+ 
+@@ -1496,6 +1503,9 @@ static void schedule_update_locked(Scheduler *sch)
+     UNCHOKE_ONCE(demux);
+     UNCHOKE_ONCE(filters);
+ 
++    for (unsigned i = 0; sch->live_queue && i < sch->nb_demux; i++)
++        sch->demux[i].waiter.choked_next = 0;
++
+ #define UPDATE_WAITER(field)                                                   \
+     do {                                                                       \
+         for (unsigned i = 0; i < sch->nb_##field; i++) {                       \
+diff --git a/fftools/ffmpeg_sched.h b/fftools/ffmpeg_sched.h
+index 952e56e..98e3735 100644
+--- a/fftools/ffmpeg_sched.h
++++ b/fftools/ffmpeg_sched.h
+@@ -159,6 +159,12 @@ int sch_wait(Scheduler *sch, uint64_t timeout_us, int64_t *transcode_ts);
+  * @retval "<0"  Error code.
+  */
+ int sch_add_demux(Scheduler *sch, SchThreadFunc func, void *ctx);
++
++/**
++ * The inputs are live: what is not taken at once is lost. So no input is ever paused because another one is needed first,
++ * and more packets may wait for the decoders that are added after this call.
++ */
++void sch_set_live(Scheduler *sch, unsigned queue_size);
+ /**
+  * Add a demuxed stream for a previously added demuxer.
+  *
