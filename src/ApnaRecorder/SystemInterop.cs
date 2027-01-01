@@ -35,6 +35,42 @@ public static class SystemInterop
         catch { /* only a speed hint */ }
     }
 
+    // ------------------------------------------- no program is left behind
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct JobLimits // JOBOBJECT_EXTENDED_LIMIT_INFORMATION
+    {
+        public long ProcessTime, JobTime;
+        public uint Flags;
+        public UIntPtr SmallestMemory, LargestMemory;
+        public uint ActiveProcesses;
+        public UIntPtr Affinity;
+        public uint Priority, Scheduling;
+        public ulong Reads, Writes, Others, ReadBytes, WriteBytes, OtherBytes;
+        public UIntPtr ProcessMemory, JobMemory, PeakProcessMemory, PeakJobMemory;
+    }
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] private static extern IntPtr CreateJobObjectW(IntPtr security, string? name);
+    [DllImport("kernel32.dll")] private static extern bool SetInformationJobObject(IntPtr job, int infoClass, ref JobLimits info, int size);
+    [DllImport("kernel32.dll")] private static extern bool AssignProcessToJobObject(IntPtr job, IntPtr process);
+
+    private static readonly Lazy<IntPtr> Job = new(() =>
+    {
+        var job = CreateJobObjectW(IntPtr.Zero, null); // stays open as long as the app runs; then Windows ends what is in it
+        var limits = new JobLimits { Flags = 0x2000 }; // KILL_ON_JOB_CLOSE
+        return job != IntPtr.Zero && SetInformationJobObject(job, 9, ref limits, Marshal.SizeOf<JobLimits>()) ? job : IntPtr.Zero;
+    });
+
+    /// <summary>
+    /// For the FFmpeg programs of the editor: they end together with the app, however it ends. Not for a recording, which needs
+    /// a moment to finish its file.
+    /// </summary>
+    public static void EndWithApp(Process process)
+    {
+        try { if (Job.Value != IntPtr.Zero) AssignProcessToJobObject(Job.Value, process.Handle); }
+        catch { /* it ends anyway when nobody reads its pictures */ }
+    }
+
     // ------------------------------------------------------------ monitors
 
     [StructLayout(LayoutKind.Sequential)]
