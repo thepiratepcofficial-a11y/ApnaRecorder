@@ -215,7 +215,8 @@ public sealed class EditExport
         var work = pieces.Where(p => p.File.Length == 0).ToList();
         double all = Math.Max(1, work.Sum(p => p.Count));
         bool memory = GC.GetGCMemoryInfo().TotalAvailableMemoryBytes > 6e9;
-        using var free = new SemaphoreSlim(Math.Clamp(Environment.ProcessorCount / 2, 1, memory && _canvas.Width * _canvas.Height < 4_000_000 ? 3 : 2));
+        // With few processor threads only one at a time: saving takes longer, but the preview and the editing stay fluent meanwhile.
+        using var free = new SemaphoreSlim(Math.Clamp(Environment.ProcessorCount <= 4 ? 1 : Environment.ProcessorCount / 2, 1, memory && _canvas.Width * _canvas.Height < 4_000_000 ? 3 : 2));
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(_ct);
         await Task.WhenAll(work.Select(async p =>
         {
