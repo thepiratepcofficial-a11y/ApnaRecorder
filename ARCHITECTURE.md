@@ -98,8 +98,9 @@ no pixel work on the CPU.
 
 ### Screenshot (`Screenshot.cs`)
 
-- Windows leaves our panels out of every picture of the screen. If the user wants them in a screenshot, they paint themselves once more with the same
-  code (`FloatingPanel.PaintInto`), so they stay invisible in a running recording.
+- `SetWindowDisplayAffinity` decides for the video and for screenshots at once, but the user has a tick for each. Screenshot yes, video no: the panels paint
+  themselves into the picture with the same code (`FloatingPanel.PaintInto`). Video yes, screenshot no: they are left out of both for the tenth of a
+  second the screenshot takes (`WhileHidden`). Short messages (`NotePanel`) are in neither.
 - GDI copy of the screen. Area and window are chosen on a still picture that is excluded from capture, so it is not in a running recording.
 
 ### Transitions between equal pictures (`EditorGraph.Mix`)
@@ -111,8 +112,15 @@ no pixel work on the CPU.
 
 ### Webcam
 
-- Watchdog: no picture for 3 s while it was running = the driver hangs. The DirectShow FFmpeg is ended; with Media Foundation the camera is shut down
-  from another thread, which makes the waiting call return. New tries after 0.3, 0.6, 1.2 ... 8 s. Each stop and return is in the recording report.
+- **Once there was a picture there always is one.** In a pause, a hang or while the camera is opened again the last one stays (`CameraFeed.Latest`, `At`).
+  Only when the user hides the room while the camera stands still, the old picture with the room is taken away (`MustHide`).
+- Three things made it come and go before v0.7.6. `CameraPipe` sent an invisible picture whenever FFmpeg was more than 0.3 s late, which a slow PC is
+  all the time. The watchdog opened the camera again after 3 s and removed the picture meanwhile. And the camera was read on the shared threads
+  of .NET; when those were all waiting for FFmpeg messages a healthy camera looked as if it hung. Now it has its own thread, and `Program` asks for 32 shared ones.
+- `CameraFeed` keeps about 1.5 s of pictures with their times, so a late FFmpeg still gets the picture that belongs to the sound.
+- Watchdog: 8 s without a picture, 16 s after another hang; time in which the whole PC stood still does not count. The same camera format
+  is tried again first. Every pause over 1 s, every opening and a summary are in the recording report.
+- The state shown to the user is "on" in the first 5 s of a pause, then "Wait..." with a small sign in the live window (not in the video), after 20 s a message.
 - `CameraWindow` looks for a new picture with a timer. Before v0.7.5 each picture sent a message; one lost message stopped the picture for good.
 - The outline (`CameraLook.Shape`) is the alpha channel of the pictures in the pipe. It decides the picture size, so it is fixed while recording.
 
