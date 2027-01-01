@@ -183,7 +183,7 @@ public sealed class RecorderEngine : IDisposable
         try
         {
             Directory.CreateDirectory(Path.GetDirectoryName(ReportPath)!);
-            lock (_report) File.WriteAllText(ReportPath, _report.ToString());
+            lock (_report) File.WriteAllText(ReportPath, _report + Environment.NewLine + Diary.All());
         }
         catch { /* only information */ }
     }
@@ -303,6 +303,7 @@ public sealed class RecorderEngine : IDisposable
         var s = _settings!;
         var camera = new CameraFeed(_ffmpegPath, s.Webcam!, CaptureCommand.WebcamBox(s).Size, s.WebcamLook, s.Fps, _cameraClosing);
         camera.Arrived += picture => CameraPicture?.Invoke(picture);
+        camera.Happened += what => Report($"  at {Elapsed:mm\\:ss}: {what}");
         _camera = camera;
     }
 
