@@ -110,8 +110,33 @@ no pixel work on the CPU.
   bright line, circle and dissolve go through black. The length stays the same, preview and export use the same graph.
 - `FindCaptureMethodAsync` tries every method twice and never remembers a slow one, so one failed test cannot slow down a whole day.
 
+### A recording that watches itself (`RecorderEngine.WatchAsync`, `PcFit.cs`)
+
+Before v0.7.7 a slow PC could stop recording pictures while the timer ran on. `ddagrab` and the pointer filter fill each missing picture
+with a repeated one, which costs time too, so a PC that is a little too slow falls behind more and more until nothing comes.
+
+- Four times a second: does the file grow (`out_time` of FFmpeg)? How far is it behind the clock? How many pictures come from the screen
+  (`setpts` prints the clock for every 15th one)?
+- **Too slow** (more than 2.5 s behind, or less than 75 % of the pictures) for 6 s: 60 → 30 pictures per second; below 30 after 12 s → 20 → 15.
+  After 90 s without trouble back to 30, at most twice. The size stays, or the parts could not be joined.
+- **No new picture** for 3 s: message, side panel and tray. After 5 s the capture is ended and started again; the third time in 5 minutes
+  with another capture method.
+- `ReplaceAsync`: the new part starts first. The old one is ended at the moment of the new first picture, and its sound runs until then.
+  So nothing of the voice is lost, and the last picture stays in the gap. Without sound the gap is left out.
+- All files count time in 1/15360 s (`CaptureCommand.TimeScale`), or parts with 60 and 20 pictures per second cannot be joined by copying.
+  The sound of the parts is joined as WAV and encoded once: each AAC piece begins with about 20 ms of silence.
+- `PcFit.Fps` is asked before the recording: the limit of the last 14 days, the result of "Check my PC", or the rule "no graphics chip for the
+  conversion, 4 threads or fewer, 1080p: 30". The main window shows it under the quality row.
+- While a slow PC records, videos that the editor is saving wait (`Ffmpeg.HoldExports`, the FFmpeg program is suspended).
+- Patch 0007 and `-thread_queue_size 16` (only with a webcam): FFmpeg 7 and newer pauses an input while the filters wait for another one, and
+  keeps only 2 pictures per queue. The screen always waits about 0.1 s for the webcam, so the capture was paused again and again:
+  24 % of the pictures at 60 per second, 56 to 67 % at 30, on any PC. Editing and saving work as before, they do not use the option.
+- Patch 0006: `scale_d3d11` tries again without `D3D11_BIND_VIDEO_ENCODER`, and `gfxcapture` gives Windows 6 s instead of 1 s to start.
+
 ### Webcam
 
+- **The pipe is never more than 0.3 s late** (since v0.7.7). Its pictures are a Matroska stream with a time each (`CameraStream`), so old ones can be
+  left out. Before, FFmpeg counted them, all had to be sent, and the webcam came up to 220 s late.
 - **Once there was a picture there always is one.** In a pause, a hang or while the camera is opened again the last one stays (`CameraFeed.Latest`, `At`).
   Only when the user hides the room while the camera stands still, the old picture with the room is taken away (`MustHide`).
 - Three things made it come and go before v0.7.6. `CameraPipe` sent an invisible picture whenever FFmpeg was more than 0.3 s late, which a slow PC is
