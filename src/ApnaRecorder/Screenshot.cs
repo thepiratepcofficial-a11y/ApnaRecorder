@@ -11,7 +11,7 @@ public static class Screenshot
     public static string DefaultFolder => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyPictures), "ApnaRecorder");
 
     /// <summary>The monitor with the mouse, or what the user chooses on a still picture of the screen. Null = cancelled.</summary>
-    /// <param name="panels">With the side panel, the drawing tools and the webcam picture of ApnaRecorder, as the user sees them.</param>
+    /// <param name="panels">With the side panel, the drawing tools, the live webcam window and the countdown of ApnaRecorder, as the user sees them.</param>
     public static Bitmap? Take(ShotKind kind, bool panels = false)
     {
         if (kind == ShotKind.FullScreen) return Copy(Screen.FromPoint(Cursor.Position).Bounds, panels);
@@ -23,11 +23,14 @@ public static class Screenshot
     {
         var picture = new Bitmap(area.Width, area.Height, PixelFormat.Format24bppRgb);
         using var g = Graphics.FromImage(picture);
-        g.CopyFromScreen(area.Location, Point.Empty, area.Size);
-        if (!panels) return picture;
+        void Copy() => g.CopyFromScreen(area.Location, Point.Empty, area.Size);
+        if (!panels) { FloatingPanel.WhileHidden(Copy); return picture; }
+        Copy();
+        if (FloatingPanel.InVideo) return picture; // then Windows shows them in every picture
         // Windows leaves them out of every picture of the screen. The side panel is in front of the webcam picture.
         foreach (var panel in Application.OpenForms.OfType<FloatingPanel>().Where(p => p.Visible && p is not NotePanel && p.Bounds.IntersectsWith(area)).OrderBy(p => p is CameraWindow ? 0 : 1).ToList())
             panel.PaintInto(g, new Point(panel.Left - area.Left, panel.Top - area.Top));
+        if (Countdown.Current is { } count) count.PaintInto(g, new Point(count.Left - area.Left, count.Top - area.Top));
         return picture;
     }
 
