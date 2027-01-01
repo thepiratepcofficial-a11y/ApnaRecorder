@@ -64,7 +64,9 @@ public sealed class MainForm : Form
     private readonly CheckBox _shotCopy = new() { Text = "Also copy", Checked = true, AutoSize = true };
     private readonly Button _shotOpen = new() { Text = "📁 Folder ▾", Width = 100 };
     private string _shotFolder = Screenshot.DefaultFolder;
-    private bool _shotPanels; // side panel, drawing tools and webcam picture are in screenshots
+    private readonly CheckBox _panelsInShot = new() { Text = "Side panel + drawer in screenshot", Checked = true, AutoSize = true };
+    private readonly CheckBox _panelsInVideo = new() { Text = "Side panel + drawer in video", AutoSize = true };
+    private readonly Label _panelsText = new() { AutoSize = true, Font = new Font("Segoe UI", 9), ForeColor = Color.FromArgb(70, 74, 86) };
     private bool _shooting;
 
     private readonly TextBox _outputFolder = new() { Width = 440 };
@@ -110,7 +112,7 @@ public sealed class MainForm : Form
     private NotePanel? _note;
     private bool _showCamera = true; // live webcam picture on the screen while recording
 
-    /// <summary>Version from ApnaRecorder.csproj, e.g. 0.7.5.</summary>
+    /// <summary>Version from ApnaRecorder.csproj, e.g. 0.7.6.</summary>
     public static readonly string Version = Application.ProductVersion.Split('+')[0];
     private DateTime _lastZoomRecenterUtc = DateTime.MinValue;
     private readonly System.Windows.Forms.Timer _deviceTimer = new() { Interval = 1200 }; // waits until Windows has finished connecting a device
@@ -121,7 +123,7 @@ public sealed class MainForm : Form
     public MainForm()
     {
         Text = $"ApnaRecorder {Version} - free HD screen recorder";
-        ClientSize = new Size(760, 1172);
+        ClientSize = new Size(760, 1264);
         MinimumSize = new Size(720, 560);
         AutoScroll = true;
         // Small laptop screens: use the height that is there and scroll the rest.
@@ -190,19 +192,12 @@ public sealed class MainForm : Form
                 _shotFolder = dialog.SelectedPath;
                 _status.Text = "Screenshots are saved in " + _shotFolder;
             });
-            menu.Items.Add(new ToolStripSeparator());
-            var panels = new ToolStripMenuItem("Screenshots while recording: with side panel, drawing tools and webcam picture") { Checked = _shotPanels };
-            panels.Click += (_, _) =>
-            {
-                _shotPanels = !_shotPanels;
-                _status.Text = _shotPanels
-                    ? "Screenshots taken while recording now show the side panel, the drawing tools and the webcam picture too. The video never does."
-                    : "Screenshots show only what is on the screen, without the panels of ApnaRecorder.";
-            };
-            menu.Items.Add(panels);
             menu.Closed += (_, _) => BeginInvoke(menu.Dispose);
             menu.Show(_shotOpen, 0, _shotOpen.Height);
         };
+        _panelsInShot.CheckedChanged += (_, _) => ShowPanelsText();
+        _panelsInVideo.CheckedChanged += (_, _) => { FloatingPanel.ShowInVideo(_panelsInVideo.Checked); ShowPanelsText(); };
+        ShowPanelsText();
         _detect.Click += async (_, _) => await DetectDevicesAsync();
         _deviceTimer.Tick += async (_, _) =>
         {
@@ -355,6 +350,13 @@ public sealed class MainForm : Form
         _shotDelay.Items.AddRange(new object[] { "No delay", "After 3 seconds", "After 5 seconds", "After 10 seconds" }); // same order as ShotSeconds
         _shotDelay.SelectedIndex = 0;
         Row(_shot, _shotKind, _shotDelay, _shotCopy, _shotOpen);
+
+        Heading("👁  Side panel, drawing tools, live webcam window, countdown");
+        Row(_panelsInShot, _panelsInVideo);
+        y -= 16;
+        _panelsText.Location = new Point(16, y);
+        Controls.Add(_panelsText);
+        y += 42;
 
         Heading("💾  Save to");
         Row(_outputFolder, _browse);
@@ -914,15 +916,17 @@ public sealed class MainForm : Form
     /// <summary>One click: picture, file, clipboard. While recording neither the panels nor the choosing of an area are in the video.</summary>
     private async Task TakeScreenshotAsync()
     {
-        if (_shooting || _starting) return;
+        // During the countdown only the whole screen at once: nothing may get in the way of the beginning.
+        if (_shooting || (_starting && Countdown.Current == null)) return;
         _shooting = true;
+        bool counting = _starting;
         bool hide = Visible && WindowState != FormWindowState.Minimized, excluded = false;
-        var kind = (ShotKind)Math.Max(0, _shotKind.SelectedIndex);
+        var kind = counting ? ShotKind.FullScreen : (ShotKind)Math.Max(0, _shotKind.SelectedIndex);
         Bitmap? picture = null;
         string? problem = null, file = null;
         try
         {
-            int seconds = ShotSeconds[Math.Max(0, _shotDelay.SelectedIndex)];
+            int seconds = counting ? 0 : ShotSeconds[Math.Max(0, _shotDelay.SelectedIndex)];
             _note?.Close();
             // Nobody wants this window in the picture. Newer Windows can leave it out while it stays where it is.
             excluded = hide && seconds == 0 && SetWindowDisplayAffinity(Handle, 0x11);
@@ -933,7 +937,7 @@ public sealed class MainForm : Form
                 try { await window.CountAsync(seconds); } finally { window.Remove(); }
             }
             if (hide || seconds > 0) await Task.Delay(excluded ? 80 : 220); // until the windows are really off the screen
-            picture = Screenshot.Take(kind, _shotPanels);
+            picture = Screenshot.Take(kind, _panelsInShot.Checked);
         }
         catch (Exception ex) { problem = ex.Message; }
         finally
@@ -961,6 +965,11 @@ public sealed class MainForm : Form
         if (problem != null) ShowNote("The screenshot did not work: " + problem, 6000);
         else if (file == null) _status.Text = "No screenshot was taken.";
     }
+
+    private void ShowPanelsText() => _panelsText.Text =
+        (_panelsInShot.Checked ? "Screenshot: SHOWS them, as you see them on the screen." : "Screenshot: HIDES them, only your screen.") + Environment.NewLine +
+        (_panelsInVideo.Checked ? "Video: SHOWS them. The webcam is there twice if you move its window. The countdown ends before the video begins."
+            : "Video: HIDES them, only your screen and your webcam picture.");
 
     private void ShowNote(string text, int milliseconds)
     {
@@ -1186,7 +1195,8 @@ public sealed class MainForm : Form
         public int ShotDelay { get; set; }
         public bool ShotCopy { get; set; } = true;
         public string ShotFolder { get; set; } = "";
-        public bool ShotPanels { get; set; }
+        public bool PanelsInShot { get; set; } = true;
+        public bool PanelsInVideo { get; set; }
         public CaptureMethod PreferredMethod { get; set; } = CaptureMethod.Auto;
         /// <summary>The PC check of another version says nothing about this one.</summary>
         public string PreferredFor { get; set; } = "";
@@ -1230,7 +1240,8 @@ public sealed class MainForm : Form
                 ShotDelay = _shotDelay.SelectedIndex,
                 ShotCopy = _shotCopy.Checked,
                 ShotFolder = _shotFolder,
-                ShotPanels = _shotPanels,
+                PanelsInShot = _panelsInShot.Checked,
+                PanelsInVideo = _panelsInVideo.Checked,
                 PreferredMethod = _preferredMethod,
                 PreferredFor = Version,
                 PointerShape = _pointerLook.Shape,
@@ -1279,7 +1290,8 @@ public sealed class MainForm : Form
             _shotKind.SelectedIndex = Math.Clamp(saved.ShotKind, 0, _shotKind.Items.Count - 1);
             _shotDelay.SelectedIndex = Math.Clamp(saved.ShotDelay, 0, _shotDelay.Items.Count - 1);
             _shotCopy.Checked = saved.ShotCopy;
-            _shotPanels = saved.ShotPanels;
+            _panelsInShot.Checked = saved.PanelsInShot;
+            _panelsInVideo.Checked = saved.PanelsInVideo;
             if (!string.IsNullOrWhiteSpace(saved.ShotFolder)) _shotFolder = saved.ShotFolder;
             if (saved.PreferredFor == Version) _preferredMethod = saved.PreferredMethod;
             if (Enum.IsDefined(saved.PointerShape))
@@ -1375,6 +1387,7 @@ public sealed class MainForm : Form
         };
         _ = window.Handle; // so pictures can arrive before it is visible
         engine.CameraPicture += window.ShowPicture;
+        if (engine.WebcamPicture is { } last) window.ShowPicture(last); // the camera may be pausing just now
     }
 
     private void CloseCameraWindow()
@@ -1452,9 +1465,11 @@ public sealed class MainForm : Form
             CameraState.Failed => OverlayBar.Cam.Failed,
             _ => OverlayBar.Cam.Off
         });
-        bool show = _showCamera && engine.WebcamState == CameraState.Running;
+        // Also while the camera pauses: its last picture stays, here and in the video.
+        bool picture = engine.WebcamPicture != null, show = _showCamera && picture;
         if (show && _cameraWindow == null) OpenCameraWindow(engine);
         else if (!show && _cameraWindow != null) CloseCameraWindow();
+        if (_cameraWindow != null) _cameraWindow.Waiting = engine.WebcamState != CameraState.Running;
         if (engine.CameraEffectProblem is { } problem && !_effectProblemShown)
         {
             _effectProblemShown = true;
@@ -1464,7 +1479,8 @@ public sealed class MainForm : Form
         else if (engine.WebcamState == CameraState.Failed && !_cameraProblemShown)
         {
             _cameraProblemShown = true;
-            if (engine.Warning == null) Notify("The webcam stopped. The recording continues without it.");
+            if (picture) Notify("The webcam gives no new picture for 20 seconds. Its last picture stays in the video until it is back. Press Cam to take it out.");
+            else if (engine.Warning == null) Notify("The webcam stopped. The recording continues without it.");
         }
     }
 
