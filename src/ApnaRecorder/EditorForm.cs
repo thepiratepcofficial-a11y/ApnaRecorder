@@ -18,6 +18,7 @@ public sealed class EditorForm : Form
     private readonly EditorPanel _panel;
     private readonly Label _status = new() { Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleLeft, ForeColor = EditorUi.Dim, AutoEllipsis = true };
     private readonly ProgressBar _progress = new() { Dock = DockStyle.Right, Width = 220, Maximum = 1000, Visible = false };
+    private readonly Label _saving = new() { Dock = DockStyle.Right, Width = 190, TextAlign = ContentAlignment.MiddleRight, ForeColor = EditorUi.Text, Visible = false, Padding = new Padding(0, 0, 8, 0) };
     private readonly Button _cancel, _play, _split, _delete, _freeze, _remove, _keep, _undo, _redo, _voice, _group, _ungroup;
     private readonly FlowLayoutPanel _tools;
     private readonly LibraryPanel _library;
@@ -87,10 +88,11 @@ public sealed class EditorForm : Form
         _library.Cancelled += ClearHints;
 
         var bottom = new Panel { Dock = DockStyle.Bottom, Height = 32, Padding = new Padding(10, 3, 10, 3), BackColor = EditorUi.Side };
-        _cancel = EditorUi.Button("Cancel", () => _exporting?.Cancel(), 80);
+        _cancel = EditorUi.Button("Cancel", CancelSaving, 80);
         _cancel.Dock = DockStyle.Right;
         _cancel.Visible = false;
         bottom.Controls.Add(_status);
+        bottom.Controls.Add(_saving);
         bottom.Controls.Add(_progress);
         bottom.Controls.Add(_cancel);
 
@@ -119,6 +121,7 @@ public sealed class EditorForm : Form
         _preview = new EditorPreview(ffmpeg);
         _preview.FrameReady += (picture, time) =>
         {
+            Diary.Doing = "painting the preview";
             _screen.Playing = _preview.IsPlaying;
             _screen.Show(picture, _preview.IsPlaying ? time : _timeline.Position);
             if (!_preview.IsPlaying) return;
@@ -140,7 +143,15 @@ public sealed class EditorForm : Form
             _resumeAfterScrub = false;
         };
         _preview.Started += VoiceStarted;
-        _preview.Stopped += () => { _screen.Playing = false; ShowPlaying(false); FinishVoice(); };
+        _preview.Stopped += () =>
+        {
+            _screen.Playing = false;
+            ShowPlaying(false);
+            FinishVoice();
+            // The last picture of the playback may be one before the red line. Later, because often a new playback begins at once.
+            if (IsHandleCreated && !IsDisposed) BeginInvoke(() => { if (!IsDisposed && !_preview.IsPlaying) ShowFrame(); });
+        };
+        _preview.Failed += text => _status.Text = text;
         _timeline.Moved += t => { _preview.Stop(); ShowFrame(); };
         _timeline.RangeChanged += UpdateButtons;
         _timeline.SelectionChanged += () => { ShowSelection(); UpdateButtons(); if (_timeline.Selected.Kind == PickKind.Join) _library.Open(LibraryPanel.TransitionPage); };
@@ -162,7 +173,7 @@ public sealed class EditorForm : Form
             if (_timeline.ClientRectangle.Contains(p) && _project.Clips.Count > 0) _timeline.HintInsert(p.X); else _timeline.ClearHint();
         };
         DragLeave += (_, _) => ClearHints();
-        DragDrop += (_, e) => { ClearHints(); if (_exporting == null && e.Data?.GetData(DataFormats.FileDrop) is string[] dropped) DropFiles(dropped, new Point(e.X, e.Y)); };
+        DragDrop += (_, e) => { ClearHints(); if (e.Data?.GetData(DataFormats.FileDrop) is string[] dropped) DropFiles(dropped, new Point(e.X, e.Y)); };
         // Every kind of resizing: border, maximize, snap, other monitor, other scaling. The picture is calculated again in the new size.
         _screen.Resize += (_, _) => { _resized.Stop(); _resized.Start(); };
         _resized.Tick += (_, _) =>
@@ -274,7 +285,6 @@ public sealed class EditorForm : Form
     /// <summary>Uses something from the library. Without time it goes to the red line, without place to its usual place.</summary>
     private async void Use(LibraryItem item, double? time, PointF? place)
     {
-        if (_exporting != null) return;
         _timeline.Focus(); // otherwise Delete would still go to a text field
         if (_project.Clips.Count == 0 && item.Kind != LibraryKind.Video) { Tell("Add a video first."); return; }
         switch (item.Kind)
@@ -467,7 +477,8 @@ public sealed class EditorForm : Form
     /// <summary>Saves the sound of one clip as a file. The edit does not change.</summary>
     private async void ExtractSound(int index)
     {
-        if (_exporting != null || index < 0 || index >= _project.Clips.Count) return;
+        if (index < 0 || index >= _project.Clips.Count) return;
+        if (_exporting != null) { Tell(StillSaving); return; }
         var clip = _project.Clips[index];
         if (!clip.Media.HasAudio || clip.Freeze > 0) { Tell("This clip has no sound."); return; }
         using var dialog = new SaveFileDialog
@@ -514,38 +525,53 @@ public sealed class EditorForm : Form
         ShowPlaying(true);
     }
 
-    private void VoiceStarted()
+    private async void VoiceStarted()
     {
         if (!_voiceWaiting) return;
         _voiceWaiting = false;
+        int number = ++_voiceNumber;
+        var begun = DateTime.UtcNow;
+        string file = Path.Combine(Path.GetDirectoryName(_project.Clips[0].Media.File)!, $"Voiceover {DateTime.Now:yyyy-MM-dd HH-mm-ss}.wav");
         try
         {
-            _voiceFile = Path.Combine(Path.GetDirectoryName(_project.Clips[0].Media.File)!, $"Voiceover {DateTime.Now:yyyy-MM-dd HH-mm-ss}.wav");
-            _voiceRecorder = AudioTrackRecorder.StartMicrophone(_microphone, _voiceFile);
+            // A Bluetooth microphone may need seconds; the window does not wait for it.
+            var recorder = await Task.Run(() => AudioTrackRecorder.StartMicrophone(_microphone, file));
+            if (number != _voiceNumber || IsDisposed || !_preview.IsPlaying) // stopped before it was ready
+            {
+                _ = Task.Run(() => { recorder.Dispose(); try { File.Delete(file); } catch { /* stays */ } });
+                return;
+            }
+            _voiceFile = file;
+            _voiceStart += Math.Max(0, (recorder.StartedAtUtc - begun).TotalSeconds); // the video went on meanwhile
+            _voiceRecorder = recorder;
             _status.Text = "Recording your voice. The video plays without sound. Press \"Stop voice\" when you are done.";
         }
         catch (Exception ex)
         {
+            if (number != _voiceNumber || IsDisposed) return;
             _status.Text = "The microphone could not be used: " + ex.Message;
             _voiceRecorder = null;
             _preview.Stop();
         }
     }
 
-    private void FinishVoice()
+    private int _voiceNumber;
+
+    private async void FinishVoice()
     {
         _voiceWaiting = false;
+        _voiceNumber++;
         if (!IsDisposed) _voice.Visible = false;
         if (_voiceRecorder is not { } recorder) return;
         _voiceRecorder = null;
-        double seconds = (DateTime.UtcNow - recorder.StartedAtUtc).TotalSeconds;
-        recorder.Stop(TimeSpan.FromSeconds(seconds));
-        recorder.Dispose();
-        if (seconds < 0.3 || IsDisposed) return;
-        var voice = new Sound { Kind = SoundKind.Voice, File = _voiceFile, FileLength = seconds, Start = _voiceStart, Length = seconds };
+        double seconds = (DateTime.UtcNow - recorder.StartedAtUtc).TotalSeconds, start = _voiceStart;
+        string file = _voiceFile;
+        await Task.Run(() => { recorder.Stop(TimeSpan.FromSeconds(seconds)); recorder.Dispose(); }); // ends the file
+        if (seconds < 0.3 || IsDisposed || start >= _project.Length) return;
+        var voice = new Sound { Kind = SoundKind.Voice, File = file, FileLength = seconds, Start = start, Length = seconds };
         _project.Set(voice);
         _timeline.Select(new Pick(PickKind.Sound, -1, voice.Id));
-        _status.Text = "Voice added. File: " + _voiceFile;
+        _status.Text = "Voice added. File: " + file;
     }
 
     // ------------------------------------------------------------- editing
@@ -642,6 +668,7 @@ public sealed class EditorForm : Form
 
     private void RefreshAll()
     {
+        Diary.Doing = "showing the changed edit";
         _timeline.Load(_project.State);
         _scrub.SetVideo(_project.Length, Enumerable.Range(1, Math.Max(0, _project.Clips.Count - 1)).Select(_project.State.StartOf));
         // The time line grows with its lanes, but never over the picture.
@@ -674,8 +701,7 @@ public sealed class EditorForm : Form
 
     private void UpdateButtons()
     {
-        bool idle = _exporting == null, any = _project.Clips.Count > 0;
-        _tools.Enabled = _library.Enabled = _panel.Enabled = _timeline.Enabled = _screen.Enabled = idle;
+        bool any = _project.Clips.Count > 0;
         _split.Enabled = _freeze.Enabled = _play.Enabled = any;
         _delete.Enabled = _timeline.Selected.Kind != PickKind.None || _timeline.Range != null;
         var groups = EditProject.Members(_project.State).Where(m => _timeline.SelectedIds.Contains(m.Id)).Select(m => m.Group).ToList();
@@ -684,13 +710,13 @@ public sealed class EditorForm : Form
         _remove.Enabled = _keep.Enabled = _timeline.Range != null;
         _undo.Enabled = _project.CanUndo;
         _redo.Enabled = _project.CanRedo;
-        _cancel.Visible = _progress.Visible = !idle;
+        _cancel.Visible = _progress.Visible = _saving.Visible = _exporting != null;
     }
 
     protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
     {
         if (keyData == Keys.Escape && (_library.CancelDrag() | _timeline.CancelDrag())) return true;
-        if (_exporting != null || ActiveControl is TextBox or ComboBox || FocusedTextBox(this)) return base.ProcessCmdKey(ref msg, keyData);
+        if (ActiveControl is TextBox or ComboBox || FocusedTextBox(this)) return base.ProcessCmdKey(ref msg, keyData);
         switch (keyData)
         {
             case Keys.Space: TogglePlay(); return true;
@@ -805,17 +831,35 @@ public sealed class EditorForm : Form
         return dialog.FileName;
     }
 
+    private const string StillSaving = "A video is being saved. Wait until it is ready, or press Cancel at the bottom right.";
+
     private async Task ExportAsync()
     {
-        if (_project.Clips.Count == 0 || _exporting != null) return;
+        if (_project.Clips.Count == 0) return;
+        if (_exporting != null) { Tell(StillSaving); return; }
         var options = Options;
         if (options.IsSound && !EditorGraph.HasSound(_project.State)) { _status.Text = "This video has no sound."; return; }
         if (AskFileName(options.Format) is { } target) await SaveAsync(target, options);
     }
 
-    /// <summary>Writes to a temporary name first, so a cancelled or failed export never leaves a broken video.</summary>
+    /// <summary>Saving that has not ended yet, with its cleaning up. The app waits a moment for it when it is closed.</summary>
+    public static readonly List<Task> Ending = new();
+
+    private void CancelSaving()
+    {
+        if (_exporting is not { } saving) return;
+        _cancel.Enabled = false;
+        _saving.Text = "Stopping...";
+        Task.Run(saving.Cancel);
+    }
+
+    /// <summary>
+    /// Writes to a temporary name first, so a cancelled or failed export never leaves a broken video. Everything happens beside the
+    /// window: meanwhile the edit can be played and changed. The video gets the state it had when saving began.
+    /// </summary>
     public async Task SaveAsync(string target, ExportOptions options, EditState? only = null)
     {
+        if (_exporting != null) return;
         _preview.Stop();
         var state = only ?? _project.State;
         var cancel = _exporting = new CancellationTokenSource();
@@ -823,34 +867,85 @@ public sealed class EditorForm : Form
         var watch = Stopwatch.StartNew();
         double shown = 0;
         _progress.Value = 0;
-        _status.Text = "Saving " + Path.GetFileName(target) + "...";
+        _cancel.Enabled = true;
+        _saving.Text = "Saving...";
+        _status.Text = "Saving " + Path.GetFileName(target) + ". You can go on working.";
         UpdateButtons();
+        void Moved(double part)
+        {
+            if (part <= shown || _exporting != cancel || IsDisposed) return;
+            shown = part;
+            _progress.Value = (int)(part * 1000);
+            if (!_cancel.Enabled) return; // stopping
+            double left = watch.Elapsed.TotalSeconds * (1 - part) / part;
+            _saving.Text = $"Saving {part * 100:0} %" + (watch.Elapsed.TotalSeconds > 4 && part > 0.03 ? $", about {Time(left, tenths: false)} left" : "");
+        }
+        var work = Task.Run(async () =>
+        {
+            try
+            {
+                var export = new EditExport(_ffmpeg, state, options, folder, part =>
+                {
+                    try { BeginInvoke(() => Moved(part)); } catch (InvalidOperationException) { /* window closed */ }
+                }, cancel.Token);
+                await export.RunAsync(temp);
+                return (File: PutInPlace(temp, target), export.Copied);
+            }
+            finally { await CleanAsync(temp, folder); }
+        });
+        Ending.Add(work);
         try
         {
-            var export = new EditExport(_ffmpeg, state, options, folder, part =>
-            {
-                try { BeginInvoke(() => { if (part <= shown || _exporting != cancel) return; shown = part; _progress.Value = (int)(part * 1000); }); }
-                catch (InvalidOperationException) { /* window closed */ }
-            }, cancel.Token);
-            await Task.Run(() => export.RunAsync(temp));
-            File.Move(temp, target, overwrite: true);
+            var (file, copied) = await work;
             if (only == null) _saved = state;
-            _status.Text = $"Saved in {watch.Elapsed.TotalSeconds:0.0} s{(export.Copied > 0.01 ? $" ({export.Copied * 100:0} % copied without quality loss)" : "")}: {target}";
-            Exported?.Invoke(target);
+            if (!IsDisposed)
+                _status.Text = $"Saved in {watch.Elapsed.TotalSeconds:0.0} s{(copied > 0.01 ? $" ({copied * 100:0} % copied without quality loss)" : "")}: {file}";
+            Exported?.Invoke(file);
         }
-        catch (OperationCanceledException) { _status.Text = "Cancelled. Nothing was saved."; }
+        catch (OperationCanceledException) { if (!IsDisposed) _status.Text = "Cancelled. Nothing was saved."; }
         catch (Exception ex)
         {
-            _status.Text = "Saving failed.";
+            Diary.Add("Editor: saving failed. " + (ex.Message.Length > 300 ? ex.Message[^300..] : ex.Message).ReplaceLineEndings(" "));
             if (!IsDisposed)
+            {
+                _status.Text = "Saving failed.";
+                _exporting = null; // the message may stay open for long
+                UpdateButtons();
                 MessageBox.Show(this, "The video could not be saved.\n\n" + (ex.Message.Length > 1200 ? ex.Message[^1200..] : ex.Message),
                     "ApnaRecorder", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            }
         }
         finally
         {
-            try { File.Delete(temp); if (Directory.Exists(folder)) Directory.Delete(folder, true); } catch { /* temp files */ }
-            _exporting = null;
+            Ending.Remove(work);
+            if (_exporting == cancel) _exporting = null;
             if (!IsDisposed) UpdateButtons();
+        }
+    }
+
+    /// <summary>Gives the finished video its name. If the old file with this name is open somewhere, the new one gets a number: it must not be lost.</summary>
+    private static string PutInPlace(string temp, string target)
+    {
+        for (int i = 2; ; i++)
+        {
+            string file = i == 2 ? target : Path.Combine(Path.GetDirectoryName(target)!, $"{Path.GetFileNameWithoutExtension(target)} ({i - 1}){Path.GetExtension(target)}");
+            if (i > 2 && File.Exists(file)) continue;
+            try { File.Move(temp, file, overwrite: i == 2); return file; }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException && i < 50 && File.Exists(temp) && File.Exists(target)) { /* next name */ }
+        }
+    }
+
+    private static async Task CleanAsync(string temp, string folder)
+    {
+        for (int i = 0; i < 5; i++)
+        {
+            try
+            {
+                File.Delete(temp);
+                if (Directory.Exists(folder)) Directory.Delete(folder, true);
+                return;
+            }
+            catch { await Task.Delay(300); } // a virus scanner still reads them
         }
     }
 
@@ -861,9 +956,10 @@ public sealed class EditorForm : Form
             string question = _exporting != null ? "The video is still being saved. Stop and close?" : "The changes are not saved as a video yet. Close anyway?";
             if (MessageBox.Show(this, question, "ApnaRecorder", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) { e.Cancel = true; return; }
         }
-        _exporting?.Cancel();
-        _voiceRecorder?.Dispose();
+        if (_exporting is { } saving) Task.Run(saving.Cancel);
+        var voice = _voiceRecorder;
         _voiceRecorder = null;
+        if (voice != null) Task.Run(voice.Dispose);
         _preview.Dispose();
         _resized.Dispose();
         _tips.Dispose();
