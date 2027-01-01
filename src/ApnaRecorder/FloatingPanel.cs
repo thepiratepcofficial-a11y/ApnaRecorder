@@ -52,6 +52,42 @@ public abstract class FloatingPanel : Form
     protected virtual void DrawBackground(Graphics g) { }
 
     [DllImport("user32.dll")] private static extern bool SetWindowDisplayAffinity(IntPtr window, uint affinity);
+    /// <summary>The user wants to see side panel, drawing tools, live webcam window and countdown in the video too.</summary>
+    public static bool InVideo { get; private set; }
+
+    /// <summary>False for short messages: they are never in a video or screenshot.</summary>
+    protected virtual bool MayBeSeen => true;
+
+    /// <summary>Works at once, also in a running recording.</summary>
+    public static void ShowInVideo(bool show)
+    {
+        InVideo = show;
+        Apply(show);
+    }
+
+    private static void Apply(bool seen)
+    {
+        foreach (var panel in Application.OpenForms.OfType<FloatingPanel>().Where(p => p.MayBeSeen && p.IsHandleCreated))
+            SetWindowDisplayAffinity(panel.Handle, seen ? 0u : 0x11);
+        Countdown.Current?.SetSeen(seen);
+    }
+
+    /// <summary>
+    /// A picture of the screen with or without our panels, whatever is chosen for the video. If they are in the video but not
+    /// wanted here, they are left out for the tenth of a second the picture takes, in a running video too.
+    /// </summary>
+    public static void WhileHidden(Action takePicture)
+    {
+        if (!InVideo) { takePicture(); return; }
+        Apply(false);
+        try
+        {
+            Thread.Sleep(70); // until Windows has painted the screen without them
+            takePicture();
+        }
+        finally { Apply(true); }
+    }
+
     [DllImport("user32.dll")] private static extern bool SetWindowPos(IntPtr window, IntPtr after, int x, int y, int w, int h, uint flags);
     [DllImport("shcore.dll")] private static extern int GetDpiForMonitor(IntPtr monitor, int type, out uint x, out uint y);
     [DllImport("dwmapi.dll")] private static extern int DwmSetWindowAttribute(IntPtr window, int attribute, ref int value, int size);
@@ -85,7 +121,7 @@ public abstract class FloatingPanel : Form
     protected override void OnHandleCreated(EventArgs e)
     {
         base.OnHandleCreated(e);
-        SetWindowDisplayAffinity(Handle, 0x11); // visible to the user, not in the recording
+        SetWindowDisplayAffinity(Handle, InVideo && MayBeSeen ? 0u : 0x11); // the user sees it in any case
         int round = 2;
         try { DwmSetWindowAttribute(Handle, 33, ref round, sizeof(int)); } catch { /* Windows 10 has square corners */ }
     }
@@ -270,7 +306,7 @@ public abstract class FloatingPanel : Form
 
     /// <summary>
     /// The panel exactly as it is on the screen, for a screenshot. Windows leaves it out of every picture of the screen, so it
-    /// paints itself once more with the same code. In a running recording it stays invisible.
+    /// paints itself once more with the same code. In a running recording it stays as it is.
     /// </summary>
     public void PaintInto(Graphics target, Point place)
     {
