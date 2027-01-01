@@ -1,8 +1,8 @@
 <#
   Makes the Microsoft Store package (MSIX) from a finished "publish" folder. See docs/MICROSOFT-STORE.md.
 
-    ./scripts/build-msix.ps1                 ApnaRecorder-Store-v0.7.4.msix, for Partner Center
-    ./scripts/build-msix.ps1 -Test           ApnaRecorder-Store-TEST-v0.7.4.msix, can be installed on a Windows 11 PC without a certificate
+    ./scripts/build-msix.ps1                 ApnaRecorder-Store-v0.7.5.msix, for Partner Center
+    ./scripts/build-msix.ps1 -Test           ApnaRecorder-Store-TEST-v0.7.5.msix, can be installed on a Windows 11 PC without a certificate
 
   Needs the free Windows SDK (makepri.exe, makeappx.exe). Nothing is signed here: Microsoft signs Store packages.
   Identity: store/identity.json. The environment variables STORE_IDENTITY_NAME, STORE_PUBLISHER,
