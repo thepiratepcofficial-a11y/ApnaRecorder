@@ -59,7 +59,7 @@ public static class SystemCheck
         var cpu = (ReadLocal(@"HARDWARE\DESCRIPTION\System\CentralProcessor\0", "ProcessorNameString") as string)?.Trim() ?? "unknown";
         int cores = Environment.ProcessorCount;
         Add(cores >= 4 ? PcState.Good : PcState.Warning, "Processor", $"{cpu}, {cores} threads");
-        double load = await OtherCpuLoadAsync();
+        double load = await CpuLoadAsync();
         Add(load < 40 ? PcState.Good : PcState.Warning, "Work by other programs now",
             $"{load:0}% of the processor" + (load < 40 ? "" : " - close browsers, updates and antivirus scans before recording"));
         var memory = new MemoryStatus { Length = (uint)Marshal.SizeOf<MemoryStatus>() };
@@ -71,7 +71,7 @@ public static class SystemCheck
         // ---- graphics
         var cards = SystemInterop.GraphicsCards();
         Add(cards.Count > 0 ? PcState.Good : PcState.Warning, "Graphics",
-            cards.Count > 0 ? string.Join(", ", cards) : "only the basic Windows driver - install the Intel/AMD/NVIDIA driver");
+            cards.Count > 0 ? string.Join(", ", cards) + " (shared memory is fine, a separate card is not needed)" : "only the basic Windows driver - install the Intel/AMD/NVIDIA driver");
         foreach (var driver in GraphicsDrivers()) Add(PcState.Info, "Graphics driver", driver);
         foreach (var screen in Screen.AllScreens)
         {
@@ -113,7 +113,7 @@ public static class SystemCheck
                 Ffmpeg.FriendlyEncoderName(settings.Encoder) + (hardware ? "" : " - the processor does the work"));
 
         var best = CaptureMethod.Auto;
-        double at30 = 0, at60 = 0, at720 = 0;
+        double at30 = 0, at60 = 0, at720 = 0, cpu60 = 0;
         if (ffmpegPath != null && settings.Encoder != null)
         {
             var test = settings.Clone();
@@ -124,6 +124,7 @@ public static class SystemCheck
             test.MaxHeight = 1080;
             test.Fps = 30;
             Ffmpeg.ForgetCaptureMethods();
+            PcFit.Forget();
             var results = await SmoothnessTest.RunAsync(ffmpegPath, test, status);
             foreach (var r in results)
                 Add(r.UniquePercent >= 90 ? PcState.Good : r.UniquePercent >= 70 ? PcState.Warning : PcState.Bad, "Test 1080p 30 fps", r.ToString());
@@ -136,10 +137,17 @@ public static class SystemCheck
                     test.Fps = fps; test.MaxHeight = height; test.PreferredMethod = best;
                     var r = await SmoothnessTest.RunOneAsync(ffmpegPath, test, best, status);
                     if (r == null) return 0;
-                    Add(r.UniquePercent >= 88 ? PcState.Good : PcState.Warning, name, r.ToString());
+                    if (fps == 60) cpu60 = r.CpuPercent;
+                    bool room = fps < 60 || r.CpuPercent <= MostCpu;
+                    Add(r.UniquePercent >= 88 && room ? PcState.Good : PcState.Warning, name, r + (room ? "" : " - works for a moment, but leaves nothing for your other programs"));
                     return r.UniquePercent;
                 }
-                if (at30 >= 90) at60 = await Again(60, 1080, "Test 1080p 60 fps");
+                if (at30 >= 90)
+                {
+                    at60 = await Again(60, 1080, "Test 1080p 60 fps");
+                    // A recording looks here before it starts.
+                    PcFit.Learn(test, best, at60 >= 88 && cpu60 <= MostCpu ? 60 : 30);
+                }
                 else at720 = await Again(30, 720, "Test 720p 30 fps");
             }
             else Add(PcState.Bad, "Test recording", "no capture method worked - update the graphics driver");
@@ -149,7 +157,7 @@ public static class SystemCheck
         // Combo box positions: quality 0 High 1 Balanced 2 Small; fps 0=15 1=24 2=30 3=60; size 0 native 1=1080 2=720 3=480.
         if (!windowsOk || ffmpegPath == null || settings.Encoder == null || best == CaptureMethod.Auto || ram < 3.5)
             return new Result(PcState.Bad, "This PC is NOT supported yet. See the red lines below.", lines, 2, 1, 2, best);
-        if (at60 >= 88)
+        if (at60 >= 88 && cpu60 <= MostCpu)
             return new Result(PcState.Good, "Supported. This PC records smoothly at 1080p, 30 and 60 fps.", lines, 1, 2, 1, best);
         if (at30 >= 90)
             return new Result(PcState.Good, "Supported. Best at 1080p and 30 fps. 60 fps is too much for this PC.", lines, 1, 2, 1, best);
@@ -158,6 +166,12 @@ public static class SystemCheck
         return new Result(PcState.Warning, "Weak PC: recording works, but not fully smooth. Use Small file, 24 fps, 720p " +
             "and close other programs.", lines, 2, 1, 2, best);
     }
+
+    /// <summary>
+    /// The test lasts 4 seconds on a PC that does nothing else. A class with a browser, a presentation and a warm processor is harder, so about
+    /// half of the processor has to stay free, or a recording that is fine at first falls behind after some minutes.
+    /// </summary>
+    private const double MostCpu = 45;
 
     private static object? ReadLocal(string path, string name)
     {
@@ -175,7 +189,8 @@ public static class SystemCheck
         return list;
     }
 
-    private static async Task<double> OtherCpuLoadAsync()
+    /// <summary>Work of the whole processor during one second, in percent.</summary>
+    internal static async Task<double> CpuLoadAsync()
     {
         try
         {
