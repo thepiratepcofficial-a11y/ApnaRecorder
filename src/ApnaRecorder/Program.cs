@@ -25,6 +25,10 @@ internal static class Program
         Application.SetCompatibleTextRenderingDefault(false);
         // Clicks come first: the preview and the saving of the editor use every processor core.
         Thread.CurrentThread.Priority = ThreadPriority.AboveNormal;
+        // Every running FFmpeg keeps two shared threads waiting for its messages. Without this a 4 core PC has none left while recording
+        // with a webcam, gets new ones only every half second, and everything that waits for one pauses.
+        ThreadPool.GetMinThreads(out int threads, out int ports);
+        ThreadPool.SetMinThreads(Math.Max(threads, 32), ports);
         WatchErrors();
         Diary.WatchWindows();
         Application.Run(new MainForm());
