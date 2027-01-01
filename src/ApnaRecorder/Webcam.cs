@@ -160,6 +160,9 @@ public enum CameraState { Starting, Running, Failed }
 /// It tries, until pictures arrive: the camera's own DirectShow modes (best first),
 /// DirectShow without any wish, then Media Foundation. If all fail it tries
 /// again later, for example after another app has let the camera go.
+///
+/// Once there was a picture there always is one: while the camera pauses, hangs or is opened again the last
+/// picture stays, in the video and on the screen.
 /// </summary>
 public sealed class CameraFeed : IDisposable
 {
@@ -191,29 +194,53 @@ public sealed class CameraFeed : IDisposable
 
     public CameraDevice Device { get; }
     public Size Size { get; }
-    public CameraState State { get; private set; } = CameraState.Starting;
+    private volatile CameraState _state = CameraState.Starting;
+
+    /// <summary>A short pause of a camera that works is not worth a message: only after 5 s it is "starting", after 20 s "failed".</summary>
+    public CameraState State
+    {
+        get
+        {
+            long shown = Interlocked.Read(ref _shownAt), quiet = Environment.TickCount64 - shown;
+            return shown == 0 ? _state : quiet < 5000 ? CameraState.Running : quiet < 20000 ? CameraState.Starting : CameraState.Failed;
+        }
+    }
     public string Description { get; private set; } = "";
     public string Error { get; private set; } = "";
 
-    /// <summary>Newest picture, 4 bytes per pixel (blue, green, red, 255). Null while there is none.</summary>
-    public byte[]? Latest => _latest;
+    /// <summary>Newest picture, 4 bytes per pixel (blue, green, red, 255). Null before the first one.</summary>
+    public byte[]? Latest => MustHide ? null : _latest;
+
+    /// <summary>
+    /// The user wants the room hidden, but the picture that stays shows it: the camera stopped before the background was changed.
+    /// Only then no picture is better.
+    /// </summary>
+    private bool MustHide => _look.Background != CameraBackground.Original && _latestBackground == CameraBackground.Original &&
+        Environment.TickCount64 - Interlocked.Read(ref _shownAt) > 2000;
+    private volatile CameraBackground _latestBackground;
 
     // The last pictures with the time each one belongs to. Pictures arrive a few milliseconds early or late;
-    // these times follow the even rhythm of the camera, so movements stay even in the video.
-    private readonly (byte[]? Picture, DateTime Time)[] _recent = new (byte[]?, DateTime)[4];
+    // these times follow the even rhythm of the camera, so movements stay even in the video. There are so many because a busy
+    // recording may ask for a moment that is a second ago: lips and voice stay together then too.
+    private readonly (byte[]? Picture, DateTime Time)[] _recent;
     private double _period = 1 / 30.0; // seconds between two pictures of this camera
 
-    /// <summary>The picture that belongs to this moment. Null while the camera gives none.</summary>
+    /// <summary>The picture that belongs to this moment, or the nearest one there is. Null only before the first picture. Copy it at once.</summary>
     public byte[]? At(DateTime moment)
     {
-        if (_latest is not { } newest) return null;
+        if (_latest == null || MustHide) return null;
         moment = moment.AddMilliseconds(-10); // room for a picture that comes a little late
         lock (_finished)
         {
+            byte[]? nearest = null;
             foreach (var (picture, time) in _recent)
-                if (picture != null && time <= moment) return picture;
+            {
+                if (picture == null) break;
+                nearest = picture;
+                if (time <= moment) break;
+            }
+            return nearest ?? _latest;
         }
-        return newest;
     }
 
     private void Remember(byte[] picture)
@@ -234,12 +261,28 @@ public sealed class CameraFeed : IDisposable
 
     /// <summary>The camera stopped, came back or had to be started again; for the report.</summary>
     public event Action<string>? Happened;
-    private long _readAt, _shownAt; // when the camera gave its last picture / when it was ready for the video (TickCount64)
-    private long _gone;             // when it stopped, 0 = never
-    private int _quickTries;        // since it last ran for a while
+    private long _readAt, _shownAt; // when the camera gave its last picture / when one was ready for the video (TickCount64), 0 = never
+    private long _pictures;
+    private int _pauses, _restarts, _reopened; // longer than a second / the camera was opened again / since the last picture
+    private double _longest;
 
-    /// <summary>A camera that gives no picture for this time while it was running has hung; it is started again.</summary>
-    private const int HangingMs = 3000;
+    /// <summary>For the report: how steady the camera was.</summary>
+    public string Summary => Interlocked.Read(ref _pictures) == 0 ? "the webcam never gave a picture. " + Error.ReplaceLineEndings(" ")
+        : $"{Description}, {_pictures} pictures, {_pauses} pause(s) over 1 s, longest {_longest:0.0} s, opened again {_restarts} time(s). In every pause the last picture stayed.";
+
+    private int _notes;
+    private void Note(string text)
+    {
+        int n = Interlocked.Increment(ref _notes);
+        if (n <= 60) Happened?.Invoke(text + (n == 60 ? " (more like this is only counted)" : ""));
+    }
+
+    /// <summary>
+    /// Opening a camera again takes seconds and it may not come back at all, so this is the last resort. Many cameras pause for
+    /// some seconds (USB power saving, changing light, a busy PC) and go on by themselves. If a camera hangs again and again the limit grows.
+    /// </summary>
+    private int _patience = FirstPatience;
+    private const int FirstPatience = 8000, MostPatience = 16000;
 
     /// <summary>A new picture is there. Comes on another thread; the picture is valid only for a moment, so copy it.</summary>
     public event Action<byte[]>? Arrived;
@@ -260,9 +303,11 @@ public sealed class CameraFeed : IDisposable
         if (_wide != size) _wideBuffer = new byte[_wide.Width * _wide.Height * 4];
         _reduce = (PersonMask.Width + _wide.Width - 1) / _wide.Width;
         _rawSize = new Size(_wide.Width * _reduce, _wide.Height * _reduce);
-        static byte[][] Buffers(Size s) => Enumerable.Range(0, 6).Select(_ => new byte[s.Width * s.Height * 4]).ToArray();
+        static byte[][] Buffers(Size s, int count = 6) => Enumerable.Range(0, count).Select(_ => new byte[s.Width * s.Height * 4]).ToArray();
         _raw = Buffers(_rawSize);
-        _finished = Buffers(size);
+        int keep = Math.Clamp(30_000_000 / (size.Width * size.Height * 4), 4, 45); // about 1.5 s, and never much memory
+        _recent = new (byte[]?, DateTime)[keep];
+        _finished = Buffers(size, keep + 5);
         _ffmpeg = ffmpeg;
         Device = device;
         Size = size;
@@ -284,36 +329,51 @@ public sealed class CameraFeed : IDisposable
 
     private async Task RunAsync()
     {
+        string? working = null; // the way that gave pictures
+        int tries = 0;          // to open it again
         while (!_stop.IsCancellationRequested)
         {
             bool delivered = false;
             long begun = Environment.TickCount64;
             try
             {
-                await foreach (var options in WaysToOpenAsync())
+                // The same format again first: another one would change the picture.
+                await foreach (var options in working != null && tries is > 0 and < 4 ? Only(working) : WaysToOpenAsync())
                 {
                     if (_stop.IsCancellationRequested) return;
                     delivered = options == UseMediaFoundation ? await PlayMediaFoundationAsync() : await PlayDirectShowAsync(options);
-                    if (delivered) { StartCache.Set("camera", Device.Name, options); break; } // so the next start is quick
+                    if (!delivered) continue;
+                    working = options;
+                    StartCache.Set("camera", Device.Name, options); // so the next start is quick
+                    break;
                 }
             }
             catch (Exception ex) { Error = ex.Message; }
-            _waiting = _latest = null;
+            _waiting = null;
             if (_stop.IsCancellationRequested) return;
-            State = delivered ? CameraState.Starting : CameraState.Failed; // delivered = it ran and then stopped (cable pulled, driver hung)
             _firstRound.TrySetResult(false);
-            if (delivered)
+            int pause = 8000;
+            string why = Error.Length > 0 ? " (" + Error.ReplaceLineEndings(" ") + ")" : "";
+            if (working == null) _state = CameraState.Failed;
+            else
             {
                 long ran = Environment.TickCount64 - begun;
-                if (ran > 20000) _quickTries = 0;
-                Interlocked.Exchange(ref _gone, Environment.TickCount64);
-                if (_quickTries < 5) Happened?.Invoke($"the webcam stopped after {ran / 1000} s{(Error.Length > 0 ? " (" + Error.ReplaceLineEndings(" ") + ")" : "")}; starting it again");
+                if (delivered)
+                {
+                    if (ran > 20000) tries = 0;
+                    if (ran > 300000) _patience = FirstPatience;
+                    Note($"the webcam stopped after {ran / 1000} s{why}. Its last picture stays; opening it again");
+                }
+                else Note($"the webcam does not open yet{why}");
+                _restarts++;
+                _reopened++;
+                pause = Math.Min(8000, 300 << Math.Min(5, tries++)); // probably back in a moment, every further try waits longer
             }
-            // It worked before: it is probably back in a moment. Every further try waits longer.
-            int pause = _gone == 0 ? 8000 : Math.Min(8000, 300 << Math.Min(5, _quickTries++));
             try { await Task.Delay(pause, _stop.Token); } catch (OperationCanceledException) { return; }
         }
     }
+
+    private static async IAsyncEnumerable<string> Only(string way) { yield return way; await Task.CompletedTask; }
 
     private async IAsyncEnumerable<string> WaysToOpenAsync()
     {
@@ -344,95 +404,131 @@ public sealed class CameraFeed : IDisposable
         process.ErrorDataReceived += (_, e) => { if (e.Data != null) lock (log) if (log.Length < 2000) log.AppendLine(e.Data); };
         process.Start();
         SystemInterop.DisablePowerThrottling(process);
+        SystemInterop.EndWithApp(process);
         try { process.PriorityClass = ProcessPriorityClass.AboveNormal; } catch { /* keep default */ } // little work, but on time
         process.BeginErrorReadLine();
-        bool any = false;
-        using var watch = CancellationTokenSource.CreateLinkedTokenSource(_stop.Token);
-        watch.CancelAfter(TimeSpan.FromSeconds(9)); // some cameras need several seconds to wake up
-        using var kill = watch.Token.Register(() => { try { process.Kill(); } catch { /* gone */ } });
-        try
+        var session = new Session { End = () => { try { process.Kill(); } catch { /* gone */ } } };
+        // A thread of its own: the shared threads of the app may all be busy for a moment, and then a healthy camera looked as if it hung.
+        new Thread(() =>
         {
-            var stream = process.StandardOutput.BaseStream;
-            while (true)
+            try
             {
-                var picture = _raw[_nextRaw++ % _raw.Length];
-                int got = 0;
-                while (got < picture.Length)
+                var stream = process.StandardOutput.BaseStream;
+                while (true)
                 {
-                    int read = await stream.ReadAsync(picture.AsMemory(got));
-                    if (read <= 0) break;
-                    got += read;
+                    var picture = _raw[_nextRaw++ % _raw.Length];
+                    int got = 0;
+                    while (got < picture.Length)
+                    {
+                        int read = stream.Read(picture, got, picture.Length - got);
+                        if (read <= 0) break;
+                        got += read;
+                    }
+                    if (got < picture.Length || session.Over) break;
+                    session.Heard();
+                    Show(picture, "DirectShow" + (options.Length > 0 ? ", " + options.Trim() : ""));
                 }
-                if (got < picture.Length) break;
-                watch.CancelAfter(HangingMs); // frozen camera: start it again
-                any = true;
-                Show(picture, "DirectShow" + (options.Length > 0 ? ", " + options.Trim() : ""));
             }
-        }
-        catch (Exception) { /* process was stopped */ }
+            catch { /* process was stopped */ }
+            session.Done.TrySetResult();
+        }) { IsBackground = true, Name = "Camera", Priority = ThreadPriority.AboveNormal }.Start();
+        string? hung = await WatchAsync(session, 9000, 0); // some cameras need several seconds to wake up
         try { if (!process.HasExited) process.Kill(); process.WaitForExit(3000); } catch { /* gone */ }
-        lock (log) if (log.Length > 0) Error = log.ToString().Trim();
-        else if (any && !_stop.IsCancellationRequested && watch.IsCancellationRequested) Error = $"no picture for {HangingMs / 1000} s";
-        return any;
+        lock (log) Error = hung ?? (log.Length > 0 ? log.ToString().Trim() : "the camera ended by itself");
+        return session.Pictures > 0;
     }
 
-    private Task<bool> PlayMediaFoundationAsync()
+    private async Task<bool> PlayMediaFoundationAsync()
     {
-        // The camera calls block, so they get a thread of their own. A driver that hangs never comes back from them by itself.
-        var done = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-        Action? end = null;
-        bool any = false, over = false;
-        long begun = Environment.TickCount64, last = 0;
+        // The camera calls block. A driver that hangs never comes back from them by itself.
+        var session = new Session();
+        string problem = "the camera ended by itself";
         new Thread(() =>
         {
             try
             {
                 MediaFoundationCamera.Play(Device.MediaFoundationId!, _rawSize, picture =>
                 {
-                    if (Volatile.Read(ref over)) return;
-                    any = true;
-                    Interlocked.Exchange(ref last, Environment.TickCount64);
+                    if (session.Over) return;
+                    session.Heard();
                     Show(picture, "Media Foundation");
-                }, () => _stop.IsCancellationRequested || Volatile.Read(ref over), turnOff => Volatile.Write(ref end, turnOff));
+                }, () => _stop.IsCancellationRequested || session.Over, turnOff => session.End = turnOff);
             }
-            catch (Exception ex) { if (!Volatile.Read(ref over)) Error = "Media Foundation: " + ex.Message; }
-            done.TrySetResult(any);
-        }) { IsBackground = true, Name = "Camera" }.Start();
-        return WatchAsync();
+            catch (Exception ex) { problem = ex.Message; }
+            session.Done.TrySetResult();
+        }) { IsBackground = true, Name = "Camera", Priority = ThreadPriority.AboveNormal }.Start();
+        string? hung = await WatchAsync(session, 12000, 300);
+        Error = "Media Foundation: " + (hung ?? problem);
+        return session.Pictures > 0;
+    }
 
-        async Task<bool> WatchAsync()
+    /// <summary>One time that the camera is open.</summary>
+    private sealed class Session
+    {
+        public readonly TaskCompletionSource Done = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        /// <summary>Turns the camera off from another thread, so a waiting call returns.</summary>
+        public volatile Action? End;
+        /// <summary>Given up; what still comes is not for the video.</summary>
+        public volatile bool Over;
+        private int _pictures;
+        public int Pictures => Volatile.Read(ref _pictures);
+        public void Heard() => Interlocked.Increment(ref _pictures);
+    }
+
+    /// <summary>Waits until the camera ends, hangs or is no longer wanted.</summary>
+    /// <param name="first">Milliseconds it may take to the first picture.</param>
+    /// <param name="grace">Milliseconds it gets to stop by itself.</param>
+    /// <returns>What is wrong if it hangs, otherwise null.</returns>
+    private async Task<string?> WatchAsync(Session session, int first, int grace)
+    {
+        long before = Environment.TickCount64, quiet = 0;
+        int seen = 0;
+        string? hangs = null;
+        while (await Task.WhenAny(session.Done.Task, Task.Delay(250, _stop.Token)) != session.Done.Task)
         {
-            while (await Task.WhenAny(done.Task, Task.Delay(250)) != done.Task)
+            long now = Environment.TickCount64;
+            int pictures = session.Pictures;
+            // If this loop itself was late the whole PC stood still. That is not the fault of the camera.
+            quiet = pictures != seen ? 0 : quiet + Math.Min(500, now - before);
+            (before, seen) = (now, pictures);
+            int limit = pictures > 0 ? _patience : first;
+            if (quiet < limit && !_stop.IsCancellationRequested) continue;
+            if (quiet >= limit)
             {
-                long now = Environment.TickCount64, heard = Interlocked.Read(ref last);
-                bool hangs = heard > 0 ? now - heard > HangingMs : now - begun > 12000;
-                if (!hangs && !_stop.IsCancellationRequested) continue;
-                if (await Task.WhenAny(done.Task, Task.Delay(300)) == done.Task) break; // it stops by itself
-                if (hangs) Error = heard > 0 ? $"no picture for {HangingMs / 1000} s" : "Media Foundation: the camera gives no picture";
-                Volatile.Write(ref over, true);
-                // Turning the camera off from here makes the waiting call return.
-                if (Volatile.Read(ref end) is { } turnOff) new Thread(() => { try { turnOff(); } catch { /* gone */ } }) { IsBackground = true }.Start();
-                await Task.WhenAny(done.Task, Task.Delay(3000));
-                return any;
+                hangs = $"no picture for {limit / 1000} s";
+                if (pictures > 0) _patience = Math.Min(MostPatience, _patience * 2);
             }
-            return await done.Task;
+            if (await Task.WhenAny(session.Done.Task, Task.Delay(grace)) == session.Done.Task) break;
+            session.Over = true;
+            if (session.End is { } end) new Thread(() => { try { end(); } catch { /* gone */ } }) { IsBackground = true }.Start();
+            await Task.WhenAny(session.Done.Task, Task.Delay(3000));
+            break;
         }
+        return hangs;
     }
 
     private void Show(byte[] picture, string how)
     {
         _how = how;
-        long now = Environment.TickCount64;
-        Interlocked.Exchange(ref _readAt, now);
-        if (_look.Background == CameraBackground.Original) Publish(picture);
+        long now = Environment.TickCount64, last = Interlocked.Exchange(ref _readAt, now);
+        Interlocked.Increment(ref _pictures);
+        if (last > 0 && now - last > 1000)
+        {
+            double pause = (now - last) / 1000.0;
+            _pauses++;
+            _longest = Math.Max(_longest, pause);
+            Note($"the webcam goes on after {pause:0.0} s without a new picture{(_reopened > 0 ? ", opened again" : "")}; its last picture stayed meanwhile");
+        }
+        _reopened = 0;
+        if (_look.Background == CameraBackground.Original) Publish(picture, CameraBackground.Original);
         else
         {
             _waiting = picture;
             _effectWork.Set();
             // The background thread hangs, for example in the graphics driver: another one takes over.
-            if (State != CameraState.Running || now - Interlocked.Read(ref _shownAt) < 15000) return;
+            if (last == 0 || now - last > 1000 || _shownAt == 0 || now - Interlocked.Read(ref _shownAt) < 15000) return;
             Interlocked.Exchange(ref _shownAt, now);
-            Happened?.Invoke("the webcam background stood still; started again");
+            Note("the webcam background stood still; started again");
             StartEffects();
         }
     }
@@ -444,17 +540,16 @@ public sealed class CameraFeed : IDisposable
         int number = Interlocked.Increment(ref _effects);
         new Thread(() =>
         {
-            // An error must not freeze the webcam for the rest of the recording. Until it works again there is no picture:
-            // better than one with the room in it.
+            // An error must not freeze the webcam for the rest of the recording. Until it works again the last picture stays;
+            // if that one shows the room, MustHide takes it away.
             for (int errors = 0; errors < 20 && !_stop.IsCancellationRequested && number == Volatile.Read(ref _effects); errors++)
             {
                 if (EffectLoop(number) is not { } problem) return;
                 EffectProblem = problem.Message;
-                _latest = null;
-                if (errors == 0) Happened?.Invoke("webcam background: " + problem.Message);
+                if (errors == 0) Note("webcam background: " + problem.Message);
                 Thread.Sleep(1000);
             }
-        }) { IsBackground = true, Name = "Camera background", Priority = ThreadPriority.BelowNormal }.Start();
+        }) { IsBackground = true, Name = "Camera background" }.Start();
     }
 
     /// <summary>Null = ended as wanted.</summary>
@@ -462,6 +557,7 @@ public sealed class CameraFeed : IDisposable
     {
         CameraEffect? effect = null; // the person finder is only loaded when it is needed
         byte[]? changed = null;
+        long personAt = 0; // when a person was found last
         try
         {
             while (true)
@@ -475,13 +571,18 @@ public sealed class CameraFeed : IDisposable
                 changed ??= new byte[picture.Length];
                 effect.Apply(picture, changed, _rawSize, look);
                 EffectProblem = effect.Problem;
-                if (number == Volatile.Read(ref _effects)) Publish(changed);
+                // For a moment nobody is found (a quick turn, a hand in front of the camera): without this the person would vanish and
+                // come back. After a second nobody is there, and only the background is shown.
+                long now = Environment.TickCount64;
+                if (effect.PersonFound) personAt = now;
+                else if (effect.Problem == null && now - personAt < 1200 && _latestBackground == look.Background) continue;
+                if (number == Volatile.Read(ref _effects)) Publish(changed, look.Background);
             }
         }
         catch (Exception ex) { return ex; }
     }
 
-    private void Publish(byte[] large)
+    private void Publish(byte[] large, CameraBackground background)
     {
         if (_stop.IsCancellationRequested) return;
         byte[] picture;
@@ -499,15 +600,14 @@ public sealed class CameraFeed : IDisposable
                 _outline.Apply(picture);
             }
             Remember(picture);
-            _latest = picture;
+            (_latestBackground, _latest) = (background, picture);
         }
         Interlocked.Exchange(ref _shownAt, Environment.TickCount64);
         try { Arrived?.Invoke(picture); } catch { /* the preview was just closed */ }
-        if (State == CameraState.Running) return;
-        if (Interlocked.Read(ref _gone) is > 0 and var gone) Happened?.Invoke($"the webcam is back after {(Environment.TickCount64 - gone) / 1000.0:0.0} s");
+        if (_state == CameraState.Running) return;
         Description = _how;
         Error = "";
-        State = CameraState.Running;
+        _state = CameraState.Running;
         _firstRound.TrySetResult(true);
     }
 
@@ -538,14 +638,13 @@ public sealed class CameraFeed : IDisposable
     {
         _stop.Cancel();
         _effectWork.Set();
-        _latest = null;
         try { _worker.Wait(3000); } catch { /* stopped */ }
     }
 }
 
 /// <summary>
 /// Hands the camera picture to the recording FFmpeg through a named pipe, at a fixed rate
-/// by the clock. While there is no camera picture it sends an invisible one, so FFmpeg
+/// by the clock. Before the first camera picture it sends an invisible one, so FFmpeg
 /// never waits for the camera.
 ///
 /// A camera picture reaches the app some time after the moment it shows. The screen picture and
@@ -571,6 +670,10 @@ public sealed class CameraPipe : IDisposable
 
     public string Name { get; } = "ApnaRecorder-camera-" + Guid.NewGuid().ToString("N");
 
+    /// <summary>How often the recording took the pictures more than 0.3 s late, and the longest delay in seconds; for the report.</summary>
+    public int TimesLate { get; private set; }
+    public double MostLate { get; private set; }
+
     /// <summary>When the camera was visible, in seconds of the video.</summary>
     public List<(double From, double To)> Visible { get; } = new();
 
@@ -594,15 +697,27 @@ public sealed class CameraPipe : IDisposable
             for (int i = 0; i < 50 && videoStart() == null; i++) await Task.Delay(10, _stop.Token);
             var start = videoStart() ?? DateTime.UtcNow;
             using var timer = new FineTimer();
+            var send = new byte[_blank.Length]; // the camera uses its memory again while FFmpeg still reads
+            bool late = false;
             for (long n = 0; ; n++)
             {
                 var moment = start.AddSeconds(n / (double)_rate) + CameraDelay;
                 var wait = moment - DateTime.UtcNow;
                 // The very first picture goes at once: FFmpeg does not continue with the screen before it has one.
                 if (n > 0 && wait > TimeSpan.Zero) await timer.WaitAsync(wait, _stop.Token);
-                var picture = wait < TimeSpan.FromMilliseconds(-300) ? null : pictureAt(moment); // catching up with the start
-                if (picture != null) MarkVisible(n / (double)_rate);
-                await _pipe.WriteAsync(picture ?? _blank, _stop.Token);
+                // A busy FFmpeg takes the pictures late. It still gets the one that belongs to the moment. Before v0.7.6 it got an invisible
+                // one when it was 0.3 s late, so on a slow PC the webcam came and went in the video.
+                bool isLate = n > _rate && wait < TimeSpan.FromMilliseconds(-300);
+                if (isLate && !late) TimesLate++;
+                if (n > _rate && -wait.TotalSeconds > MostLate) MostLate = -wait.TotalSeconds;
+                late = isLate;
+                var picture = pictureAt(moment);
+                if (picture != null)
+                {
+                    Buffer.BlockCopy(picture, 0, send, 0, send.Length);
+                    MarkVisible(n / (double)_rate);
+                }
+                await _pipe.WriteAsync(picture != null ? send : _blank, _stop.Token);
             }
         }
         catch { /* recording ended, or FFmpeg closed the pipe */ }
