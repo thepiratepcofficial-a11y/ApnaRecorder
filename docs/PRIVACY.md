@@ -1,6 +1,6 @@
 # Privacy policy of ApnaRecorder
 
-Last change: 31 December 2026
+Last change: 1 January 2027
 
 ApnaRecorder is a free and open-source screen recorder and video editor for Windows.
 
@@ -16,7 +16,7 @@ It does not connect to the internet.
 | Microphone and PC sound | While you record or test them, when they are switched on | Into your video file; a test is deleted afterwards |
 | Webcam | While you record or test it, when it is switched on | Into your video file |
 | Videos, pictures and music you open in the editor | While you edit | Into the file you export |
-| Settings and a technical report about the last recording | When you use the program | In your Windows user folder |
+| Settings and a technical report about the last recording. When the PC was too slow, the report names the programs that used the processor most | When you use the program | In your Windows user folder. It is never sent; you decide if you show it to somebody |
 | A test of the screen capture (less than a second, no sound, no camera) | While the main window is open, when your PC or settings changed or a test failed before | In a temporary file that is deleted at once |
 | Screenshots | When you press Screenshot or its shortcut | Into a PNG file, and the clipboard if you want |
 
