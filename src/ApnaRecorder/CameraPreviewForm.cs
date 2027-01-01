@@ -76,7 +76,7 @@ public sealed class CameraPreviewForm : Form
     {
         base.OnFormClosed(e);
         _timer.Dispose();
-        _feed.Dispose();
+        _feed.DisposeLater();
         _view.Image = null;
         _bitmap.Dispose();
     }
