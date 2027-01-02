@@ -13,7 +13,7 @@ It does not connect to the internet.
 |---|---|---|
 | Screen | While you record, test the smoothness or look at a preview | Into your video file |
 | Mouse pointer and clicks | While you record, when these options are on | Into your video file |
-| Microphone and PC sound | While you record or test them, when they are switched on | Into your video file; a test is deleted afterwards |
+| Microphone and PC sound | While you record or test them, when they are switched on. The page "Sound" also listens how loud they are, for its level bars, as long as it is open | Into your video file; a test is deleted afterwards; the level bars store nothing |
 | Webcam | While you record or test it, when it is switched on | Into your video file |
 | Videos, pictures and music you open in the editor | While you edit | Into the file you export |
 | Settings and a technical report about the last recording. When the PC was too slow, the report names the programs that used the processor most | When you use the program | In your Windows user folder. It is never sent; you decide if you show it to somebody |
