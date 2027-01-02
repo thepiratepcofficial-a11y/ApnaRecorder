@@ -482,6 +482,7 @@ public sealed class CameraFeed : IDisposable
     /// <returns>What is wrong if it hangs, otherwise null.</returns>
     private async Task<string?> WatchAsync(Session session, int first, int grace)
     {
+        _sameSince = 0;
         long before = Environment.TickCount64, quiet = 0;
         int seen = 0;
         string? hangs = null;
@@ -493,8 +494,15 @@ public sealed class CameraFeed : IDisposable
             quiet = pictures != seen ? 0 : quiet + Math.Min(500, now - before);
             (before, seen) = (now, pictures);
             int limit = pictures > 0 ? _patience : first;
-            if (quiet < limit && !_stop.IsCancellationRequested) continue;
-            if (quiet >= limit)
+            long same = Interlocked.Read(ref _sameSince);
+            bool frozen = same > 0 && now - same > FrozenAfter && _frozen < 2;
+            if (quiet < limit && !frozen && !_stop.IsCancellationRequested) continue;
+            if (frozen)
+            {
+                _frozen++;
+                hangs = $"it sent the same picture for {FrozenAfter / 1000} s";
+            }
+            else if (quiet >= limit)
             {
                 hangs = $"no picture for {limit / 1000} s";
                 if (pictures > 0) _patience = Math.Min(MostPatience, _patience * 2);
@@ -508,8 +516,26 @@ public sealed class CameraFeed : IDisposable
         return hangs;
     }
 
+    // Some cameras go on sending pictures, but always the same one, and only opening them again helps. A living picture is never the same twice:
+    // the sensor has noise. A covered lens or a virtual camera may stand still on purpose, so after two tries it is left alone until it moves.
+    private const int FrozenAfter = 4000;
+    private byte[]? _previous;
+    private long _sameSince;
+    private int _frozen;
+
+    private void LookForFreeze(byte[] picture)
+    {
+        bool same = _previous != null && !ReferenceEquals(_previous, picture) && _previous.Length == picture.Length && _previous.AsSpan().SequenceEqual(picture);
+        _previous = picture;
+        if (!same) { Interlocked.Exchange(ref _sameSince, 0); if (_moving == 0) _moving = Environment.TickCount64; else if (Environment.TickCount64 - _moving > 20000) _frozen = 0; return; }
+        _moving = 0;
+        if (Interlocked.Read(ref _sameSince) == 0) Interlocked.Exchange(ref _sameSince, Environment.TickCount64);
+    }
+    private long _moving; // since when
+
     private void Show(byte[] picture, string how)
     {
+        LookForFreeze(picture);
         _how = how;
         long now = Environment.TickCount64, last = Interlocked.Exchange(ref _readAt, now);
         Interlocked.Increment(ref _pictures);
@@ -689,6 +715,9 @@ public sealed class CameraPipe : IDisposable
     public int TimesLate { get; private set; }
     public double MostLate { get; private set; }
 
+    /// <summary>The longest time in which the video got no new webcam picture while the webcam was on, and when it ended (seconds of the video).</summary>
+    public (double Seconds, double Until) Longest { get; private set; }
+
     /// <summary>When the camera was visible, in seconds of the video.</summary>
     public List<(double From, double To)> Visible { get; } = new();
 
@@ -717,6 +746,8 @@ public sealed class CameraPipe : IDisposable
             var block = CameraStream.Block(_size);
             await _pipe.WriteAsync(CameraStream.Head(_size), _stop.Token);
             bool late = false, visible = false;
+            byte[]? shown = null;
+            double since = 0;
             for (long n = 0; ; n++)
             {
                 double behind = (DateTime.UtcNow - start - CameraDelay).TotalSeconds - n / (double)_rate;
@@ -736,6 +767,9 @@ public sealed class CameraPipe : IDisposable
                 if (n > 0 && wait > TimeSpan.Zero) await timer.WaitAsync(wait, _stop.Token);
                 var picture = pictureAt(moment);
                 visible = picture != null;
+                double second = n / (double)_rate;
+                if (picture == null || !ReferenceEquals(picture, shown)) (shown, since) = (picture, second);
+                else if (second - since > Longest.Seconds) Longest = (second - since, second);
                 if (picture != null)
                 {
                     Buffer.BlockCopy(picture, 0, send, 0, send.Length);
