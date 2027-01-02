@@ -11,6 +11,9 @@ namespace ApnaRecorder;
 /// </summary>
 public static class PcFit
 {
+    /// <summary>A processor with 4 threads or fewer: recording, webcam and the programs of the user need all of it.</summary>
+    public static bool Small { get; set; } = Environment.ProcessorCount <= 4;
+
     /// <summary>The next lower number of pictures per second, null = there is none that would still be a video.</summary>
     public static int? Lower(int fps) => fps > 30 ? 30 : fps > 20 ? 20 : fps > 15 ? 15 : null;
 
@@ -59,10 +62,13 @@ public static class PcFit
         // Not measured yet. Without the graphics chip the processor converts or compresses every picture, and a small one cannot do that 60 times a second.
         var (w, h) = CaptureCommand.TargetSize(s);
         bool software = s.Encoder != null && !Ffmpeg.IsHardwareEncoder(s.Encoder);
-        if (software && Environment.ProcessorCount <= 4) return Math.Min(30, s.Fps);
-        bool byProcessor = software || method is CaptureMethod.CpuConvert or CaptureMethod.Gdi;
+        bool small = Small;
+        if (software && small) return Math.Min(30, s.Fps);
+        // GDI at 30 pictures of 1080p takes a third of such a processor, and then every other program is slow.
+        if (method == CaptureMethod.Gdi && small && (double)w * h > 1400 * 800) return Math.Min(20, s.Fps);
+        bool byProcessor = software || method is CaptureMethod.CpuConvert or CaptureMethod.WgcConvert or CaptureMethod.Gdi;
         double perSecond = (double)w * h * s.Fps;
-        bool heavy = byProcessor && perSecond > 1920 * 1080 * (Environment.ProcessorCount <= 4 ? 33.0 : 66.0);
+        bool heavy = byProcessor && perSecond > 1920 * 1080 * (small ? 33.0 : 66.0);
         return heavy && s.Fps > 30 ? 30 : s.Fps;
     }
 
