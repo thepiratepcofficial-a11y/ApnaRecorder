@@ -59,7 +59,7 @@ public sealed class TimelineView : Control
     public TimelineView()
     {
         SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw | ControlStyles.Selectable, true);
-        BackColor = Color.FromArgb(24, 24, 29);
+        BackColor = EditorUi.Back;
         Controls.Add(_scroll);
         _scroll.Scroll += (_, e) => { _left = e.NewValue / _perSecond; Redraw(); };
     }
@@ -67,6 +67,8 @@ public sealed class TimelineView : Control
     private float Dpi => DeviceDpi / 96f;
     private int S(double v) => (int)Math.Round(v * Dpi);
     private int Side => S(12);
+    /// <summary>Room for the names of the lanes; only their icons when the window is small.</summary>
+    private int Begin => S(Width < S(1000) ? 34 : 96);
     /// <summary>The strip at the top in which a part is selected.</summary>
     private int StripHeight => S(24);
     private int RulerHeight => StripHeight + S(27);
@@ -130,7 +132,7 @@ public sealed class TimelineView : Control
 
     private void LayOut()
     {
-        int room = Math.Max(50, Width - 2 * Side);
+        int room = Math.Max(50, Width - Begin - Side);
         double length = Math.Max(1, _shown.Length);
         if (_drag == Drag.None && (_fitAll || _perSecond <= room / length)) { _fitAll = true; _perSecond = room / length; _left = 0; }
         bool scroll = !_fitAll && length * _perSecond > room + 2;
@@ -174,13 +176,13 @@ public sealed class TimelineView : Control
         Redraw();
     }
 
-    private float X(double seconds) => (float)(Side + (seconds - _left) * _perSecond);
-    private double Seconds(int x) => (x - Side) / _perSecond + _left;
+    private float X(double seconds) => (float)(Begin + (seconds - _left) * _perSecond);
+    private double Seconds(int x) => (Math.Max(x, Begin) - Begin) / _perSecond + _left;
 
     protected override void OnResize(EventArgs e) { base.OnResize(e); LayOut(); }
 
     private const double Closest = 800; // pixels per second at 100 % scaling
-    private double Whole => Math.Max(50, Width - 2 * Side) / Math.Max(1, _state.Length);
+    private double Whole => Math.Max(50, Width - Begin - Side) / Math.Max(1, _state.Length);
 
     /// <summary>0 = the whole video fits, 1 = closest.</summary>
     public double ZoomPart
@@ -197,11 +199,11 @@ public sealed class TimelineView : Control
     {
         float needle = X(_position);
         double x = at ?? (needle >= 0 && needle <= Width ? needle : Width / 2.0);
-        double time = (x - Side) / _perSecond + _left, whole = Whole;
+        double time = (x - Begin) / _perSecond + _left, whole = Whole;
         next = Math.Clamp(next, whole, Math.Max(whole, Closest * Dpi));
         _fitAll = next <= whole * 1.001;
         _perSecond = next;
-        _left = time - (x - Side) / _perSecond;
+        _left = time - (x - Begin) / _perSecond;
         LayOut();
         Zoomed?.Invoke();
     }
@@ -219,7 +221,7 @@ public sealed class TimelineView : Control
         NeedleChanged();
         _position = Math.Clamp(seconds, 0, _state.Length);
         NeedleChanged();
-        if (follow && !_fitAll && (X(_position) > Width - S(40) || X(_position) < Side))
+        if (follow && !_fitAll && (X(_position) > Width - S(40) || X(_position) < Begin))
         {
             _left = _position - S(40) / _perSecond;
             LayOut();
@@ -369,7 +371,7 @@ public sealed class TimelineView : Control
     protected override void OnMouseDown(MouseEventArgs e)
     {
         Focus();
-        if (_state.Clips.Count == 0 || _drag != Drag.None) return;
+        if (_state.Clips.Count == 0 || _drag != Drag.None || e.X < Begin - S(8)) return;
         if (e.Button == MouseButtons.Right)
         {
             if (e.Y >= RulerHeight && At(e.Location, out _) is { } under && !_ids.Contains(IdOf(under.Pick))) Select(under.Pick);
@@ -657,15 +659,16 @@ public sealed class TimelineView : Control
     {
         g.SmoothingMode = SmoothingMode.AntiAlias;
         float p = X(_position), top = StripHeight + S(2);
-        using var needle = new Pen(Color.FromArgb(255, 70, 70), S(2));
+        if (p < Begin - 1) return; // scrolled away to the left
+        using var needle = new Pen(EditorUi.Head, S(2));
         g.DrawLine(needle, p, top + S(10), p, Height);
-        using var red = new SolidBrush(Color.FromArgb(255, 70, 70));
+        using var red = new SolidBrush(EditorUi.Head);
         g.FillPolygon(red, new[] { new PointF(p - S(8), top), new PointF(p + S(8), top), new PointF(p + S(8), top + S(8)), new PointF(p, top + S(17)), new PointF(p - S(8), top + S(8)) });
         using var grip = new Pen(Color.FromArgb(200, 255, 255, 255), 1.3f);
         foreach (int x in new[] { -3, 0, 3 }) g.DrawLine(grip, p + S(x), top + S(3), p + S(x), top + S(8));
     }
 
-    private static readonly Color Yellow = Color.FromArgb(255, 196, 0);
+    private static readonly Color Yellow = EditorUi.Chosen;
 
     /// <summary>A handle that can be seen and taken easily.</summary>
     private void PaintHandle(Graphics g, RectangleF area, bool bright)
@@ -707,7 +710,7 @@ public sealed class TimelineView : Control
             }
         }
 
-        using (var strip = new SolidBrush(Color.FromArgb(44, 44, 52))) g.FillRectangle(strip, Side, S(1), Math.Min(Width - 2 * Side, X(_shown.Length) - Side), StripHeight - S(2));
+        using (var strip = new SolidBrush(EditorUi.Side)) g.FillRectangle(strip, Begin, S(1), Math.Min(Width - Begin - Side, X(_shown.Length) - Begin), StripHeight - S(2));
         if (Range is { } r)
         {
             float a = X(r.From), b = X(r.To);
@@ -725,9 +728,11 @@ public sealed class TimelineView : Control
                 PaintHandle(g, new RectangleF(x - S(5), 0, S(10), StripHeight + S(3)), _drag == side || _hover.Part == side);
             }
         }
-        else TextRenderer.DrawText(g, "Drag here to select a part", small, new Rectangle(Side, S(1), Math.Max(10, Math.Min(Width - 2 * Side, (int)X(_shown.Length) - Side)), StripHeight - S(2)), Color.FromArgb(150, 150, 160),
+        else TextRenderer.DrawText(g, "Drag here to select a part", small, new Rectangle(Begin, S(1), Math.Max(10, Math.Min(Width - Begin - Side, (int)X(_shown.Length) - Begin)), StripHeight - S(2)), Color.FromArgb(150, 150, 160),
             TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding | TextFormatFlags.EndEllipsis);
 
+        using (var field = new SolidBrush(Color.FromArgb(0x1F, 0x23, 0x2B)))
+            foreach (var lane in _boxes.Select(b => (b.Area.Top, b.Area.Height)).Distinct()) g.FillRectangle(field, Begin, lane.Top, Width - Begin - Side, lane.Height);
         var groups = EditProject.Members(_shown).Where(m => m.Group != Guid.Empty).ToList();
         var numbers = groups.Select(m => m.Group).Distinct().ToList();
         var groupOf = groups.ToDictionary(m => m.Id, m => numbers.IndexOf(m.Group));
@@ -740,8 +745,9 @@ public sealed class TimelineView : Control
             using var fill = new SolidBrush(colour);
             using var path = Round(area, Math.Min(S(5), area.Width / 3));
             g.FillPath(fill, path);
+            PaintWave(g, b, area);
             bool first = b.Pick == Selected, chosen = first || _ids.Contains(IdOf(b.Pick));
-            using (var pen = new Pen(first ? Color.White : chosen ? Color.FromArgb(190, 210, 255) : Color.FromArgb(24, 24, 29), chosen ? 2.2f : 1)) g.DrawPath(pen, path);
+            using (var pen = new Pen(first ? Yellow : chosen ? Ui.Mix(Yellow, Color.White, 0.5) : EditorUi.Back, chosen ? S(2.2) : 1)) g.DrawPath(pen, path);
             bool grouped = groupOf.TryGetValue(IdOf(b.Pick), out int number);
             if (grouped) // coloured strip and number of the group
                 using (var strip = new SolidBrush(GroupColours[number % GroupColours.Length])) g.FillRectangle(strip, area.Left + 1, area.Bottom - S(4), area.Width - 2, S(3));
@@ -764,6 +770,7 @@ public sealed class TimelineView : Control
                     if (n > 0 && JoinShown(n)) free = RectangleF.FromLTRB(Math.Min(free.Right, Math.Max(free.Left, JoinArea(n).Right + S(4))), free.Top, free.Right, free.Bottom);
                     if (n + 1 < _shown.Clips.Count && JoinShown(n + 1)) free = RectangleF.FromLTRB(free.Left, free.Top, Math.Max(free.Left, Math.Min(free.Right, JoinArea(n + 1).Left - S(2))), free.Bottom);
                 }
+                if (b.Pick.Kind == PickKind.Clip) free = new RectangleF(free.X, free.Y + S(4), free.Width, S(20));
                 TextRenderer.DrawText(g, text, b.Pick.Kind == PickKind.Clip ? bold : small, Rectangle.Round(free), Color.White,
                     TextFormatFlags.EndEllipsis | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
             }
@@ -790,8 +797,8 @@ public sealed class TimelineView : Control
             var area = JoinArea(i);
             var kind = _shown.Clips[i].Transition;
             using var shape = Round(target ? RectangleF.Inflate(area, S(5), S(5)) : area, target ? S(12) : S(8));
-            using var back = new SolidBrush(target ? Color.Gold : kind != Transition.None ? Color.FromArgb(250, 28, 60, 105) : Color.FromArgb(245, 40, 130, 220));
-            using var edge = new Pen(chosen || target ? Color.White : Color.FromArgb(200, 225, 255), chosen || target ? 3 : 1.3f);
+            using var back = new SolidBrush(target ? Yellow : kind != Transition.None ? EditorUi.Back : EditorUi.Field);
+            using var edge = new Pen(chosen ? Yellow : Color.White, chosen || target ? 3 : 1.6f);
             g.FillPath(back, shape);
             g.DrawPath(edge, shape);
             var ink = target ? Color.Black : Color.White;
@@ -820,18 +827,18 @@ public sealed class TimelineView : Control
             string text = $"{LibraryPanel.NameOf(_shown.Clips[i].Transition)} {_shown.OverlapAt(i):0.0} s";
             int w = TextRenderer.MeasureText(g, text, small, Size.Empty, TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix).Width + S(8);
             float middle = X(_shown.StartOf(i) + _shown.OverlapAt(i) / 2);
-            var label = new RectangleF(Math.Clamp(middle - w / 2f, 0, Math.Max(0, Width - w)), _videoTop + _videoHeight - S(15), w, S(15));
+            var label = new RectangleF(Math.Clamp(middle - w / 2f, Begin, Math.Max(Begin, Width - w)), _videoTop + _videoHeight - S(15), w, S(15));
             if (middle < 0 || middle > Width || label.Left < labelsEnd) continue;
             labelsEnd = label.Right + S(2);
             using var plate = Round(label, S(4));
-            using var dark = new SolidBrush(Color.FromArgb(235, 28, 60, 105));
+            using var dark = new SolidBrush(Color.FromArgb(235, EditorUi.Back));
             g.FillPath(dark, plate);
             TextRenderer.DrawText(g, text, small, Rectangle.Round(label), Color.White, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding);
         }
         if (_dropAt >= 0)
         {
             float x = X(_dropAt < _shown.Clips.Count ? _shown.StartOf(_dropAt) : _shown.Length);
-            using var pen = new Pen(Color.Yellow, S(4));
+            using var pen = new Pen(Yellow, S(4));
             g.DrawLine(pen, x, _videoTop - S(4), x, _videoTop + _videoHeight + S(4));
             using var ghost = new SolidBrush(Color.FromArgb(120, 120, 180, 240));
             g.FillRectangle(ghost, _mouse.X - S(45), _videoTop + S(8), S(90), _videoHeight - S(16));
@@ -839,13 +846,13 @@ public sealed class TimelineView : Control
         if (_hint is { } h)
         {
             float x = X(h.From), end = Math.Max(x + S(30), X(h.To));
-            using var pen = new Pen(Color.Yellow, S(3));
-            using var ghost = new SolidBrush(Color.FromArgb(130, 255, 220, 60));
+            using var pen = new Pen(Yellow, S(3));
+            using var ghost = new SolidBrush(Color.FromArgb(130, Yellow));
             if (h.Line) g.DrawLine(pen, x, RulerHeight - S(4), x, _videoTop + _videoHeight + S(6));
             else g.FillRectangle(ghost, x, RulerHeight, end - x, S(22));
             var size = TextRenderer.MeasureText(h.Text, bold);
-            var label = new Rectangle((int)Math.Clamp(h.Line ? x - size.Width / 2f : x, 0, Math.Max(0, Width - size.Width - S(8))), h.Line ? _videoTop + S(4) : RulerHeight, size.Width + S(8), S(22));
-            if (h.Line) g.FillRectangle(Brushes.Yellow, label);
+            var label = new Rectangle((int)Math.Clamp(h.Line ? x - size.Width / 2f : x, Begin, Math.Max(Begin, Width - size.Width - S(8))), h.Line ? _videoTop + S(4) : RulerHeight, size.Width + S(8), S(22));
+            if (h.Line) using (var hintFill = new SolidBrush(Yellow)) g.FillRectangle(hintFill, label);
             TextRenderer.DrawText(g, h.Text, bold, label, h.Line ? Color.Black : Color.White, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
         }
         if (_drag == Drag.Frame && _mouse != _grabPoint)
@@ -856,6 +863,70 @@ public sealed class TimelineView : Control
             g.FillRectangle(fill, frame);
             g.DrawRectangle(pen, frame.X, frame.Y, frame.Width, frame.Height);
         }
+        PaintNames(g);
+    }
+
+    /// <summary>A sound picture was read in the background.</summary>
+    public void ShowWaves() => Redraw();
+
+    /// <summary>How loud it is, as bars in the lower part of a clip or over the whole height of a sound.</summary>
+    private void PaintWave(Graphics g, Box b, RectangleF area)
+    {
+        string file;
+        double from, speed, loop = 0, loud;
+        if (b.Pick.Kind == PickKind.Clip)
+        {
+            var c = _shown.Clips[b.Pick.Index];
+            if (c.Muted || c.Freeze > 0) return;
+            (file, from, speed, loud) = (c.Media.File, c.In, c.Speed, c.Volume);
+        }
+        else if (b.Pick.Kind == PickKind.Sound && _shown.Sounds.Find(x => x.Id == b.Pick.Id) is { } s)
+        {
+            (file, from, speed, loud) = (s.File, s.In, s.Speed, s.Volume);
+            if (s.Loop) loop = s.FileLength;
+        }
+        else return;
+        if (Waveform.Of(file) is not { } wave || wave.Length == 0) return;
+        float room = b.Pick.Kind == PickKind.Clip ? area.Height * 0.55f : area.Height * 0.8f, floor = area.Bottom - S(2);
+        float first = Math.Max(area.Left + 1, Begin), last = Math.Min(area.Right - 1, Width);
+        if (last - first < 3) return;
+        var line = new List<PointF> { new(first, floor) };
+        int step = Math.Max(1, S(1.5));
+        for (float x = first; x <= last; x += step)
+        {
+            double a = from + (x - area.Left) / _perSecond * speed, z = a + step / _perSecond * speed;
+            if (loop > 0) { double turn = Math.Floor(a / loop) * loop; a -= turn; z -= turn; }
+            int i = Math.Max(0, (int)(a * Waveform.PerSecond)), end = Math.Min(wave.Length - 1, Math.Max(i, (int)(z * Waveform.PerSecond)));
+            int most = 0;
+            for (; i <= end; i++) if (wave[i] > most) most = wave[i];
+            line.Add(new PointF(x, floor - (float)Math.Min(1, most / 255.0 * Math.Sqrt(loud)) * room));
+        }
+        line.Add(new PointF(last, floor));
+        using var light = new SolidBrush(Color.FromArgb(95, 255, 255, 255));
+        if (line.Count > 3) g.FillPolygon(light, line.ToArray());
+    }
+
+    /// <summary>Icon and name of every lane, above everything that was scrolled below them.</summary>
+    private void PaintNames(Graphics g)
+    {
+        using (var back = new SolidBrush(BackColor)) g.FillRectangle(back, 0, 0, Begin - S(2), Height);
+        bool names = Begin > S(60);
+        using var font = new Font("Segoe UI", 8.5f);
+        foreach (var lane in _boxes.GroupBy(b => b.Area.Top))
+        {
+            var box = lane.First();
+            var (icon, name) = ("videos", "Video");
+            if (box.Pick.Kind == PickKind.Overlay)
+                (icon, name) = lane.All(b => _shown.Overlays.Find(o => o.Id == b.Pick.Id) is { Kind: OverlayKind.Text }) ? ("text", "Text") : ("layers", "On top");
+            else if (box.Pick.Kind == PickKind.Sound)
+            {
+                var kinds = lane.Select(b => _shown.Sounds.Find(s => s.Id == b.Pick.Id)?.Kind).Distinct().ToList();
+                (icon, name) = kinds.Count == 1 && kinds[0] == SoundKind.Music ? ("music", "Music") : kinds.Count == 1 && kinds[0] == SoundKind.Voice ? ("mic", "Voice") : ("speaker", "Sound");
+            }
+            float s = Math.Min(S(16), box.Area.Height);
+            Icons.Draw(g, icon, new RectangleF(S(10), box.Area.Top + (box.Area.Height - s) / 2, s, s), EditorUi.Dim);
+            if (names && box.Area.Height >= S(14)) TextRenderer.DrawText(g, name, font, new Rectangle(S(32), (int)box.Area.Top, Begin - S(36), (int)box.Area.Height), EditorUi.Dim, Ui.OneLine | TextFormatFlags.NoPadding);
+        }
     }
 
     private (string Text, Color Colour) Describe(Pick pick)
@@ -864,14 +935,14 @@ public sealed class TimelineView : Control
         {
             var c = _shown.Clips[pick.Index];
             string more = (c.Freeze > 0 ? "  still" : "") + (c.Speed != 1 ? $"  {c.Speed:0.##}x" : "") + (c.Muted ? "  no sound" : "") + (c.Look.IsNeutral ? "" : "  colour");
-            return (Path.GetFileNameWithoutExtension(c.Media.File) + more, c.Freeze > 0 ? Color.FromArgb(96, 86, 150) : Color.FromArgb(44, 98, 160));
+            return (Path.GetFileNameWithoutExtension(c.Media.File) + more, c.Freeze > 0 ? Color.FromArgb(0x5B, 0x57, 0x8F) : Color.FromArgb(0x33, 0x61, 0x8F));
         }
         if (pick.Kind == PickKind.Overlay)
         {
             var o = _shown.Overlays.First(x => x.Id == pick.Id);
             return o.Kind switch
             {
-                OverlayKind.Text => ("T  " + o.Text.Replace('\n', ' '), Color.FromArgb(160, 90, 40)),
+                OverlayKind.Text => (o.Text.Replace('\n', ' '), Color.FromArgb(0x7A, 0x5B, 0xC0)),
                 OverlayKind.Blur => (o.Squares ? "Hidden area (squares)" : "Blurred area", Color.FromArgb(95, 95, 110)),
                 OverlayKind.Shape => (EditorTemplates.NameOf(o.Shape), Color.FromArgb(150, 70, 110)),
                 OverlayKind.Image => (Path.GetFileName(o.File), Color.FromArgb(150, 70, 110)),
@@ -880,7 +951,7 @@ public sealed class TimelineView : Control
         }
         var s = _shown.Sounds.First(x => x.Id == pick.Id);
         return (s.Kind switch { SoundKind.Music => "Music  ", SoundKind.Voice => "Voice  ", SoundKind.Extra => "Audio  ", _ => "Sound  " } + Path.GetFileNameWithoutExtension(s.File),
-            s.Kind == SoundKind.Music ? Color.FromArgb(30, 120, 80) : Color.FromArgb(70, 125, 50));
+            s.Kind switch { SoundKind.Music => Color.FromArgb(0x1F, 0x7A, 0x55), SoundKind.Voice => Color.FromArgb(0xA3, 0x56, 0x2E), _ => Color.FromArgb(70, 125, 50) });
     }
 
     private static GraphicsPath Round(RectangleF r, float radius)
