@@ -282,7 +282,14 @@ public abstract class FloatingPanel : Form
 
     // ------------------------------------------------------------------- painting
 
-    protected override void OnPaint(PaintEventArgs e) => Draw(e.Graphics, _scale);
+    private int _paintErrors;
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        // After an error Windows Forms paints only a red cross until the window is closed. One bad picture must not cost the window.
+        try { Draw(e.Graphics, _scale); }
+        catch (Exception ex) { if (_paintErrors++ < 3) Diary.Add($"{GetType().Name} could not paint: {ex.Message}"); }
+    }
 
     public void Draw(Graphics g, float scale)
     {
