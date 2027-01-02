@@ -207,10 +207,15 @@ public abstract class FloatingPanel : Form
         Fit(Screen.FromPoint(new Point(place.X + Width / 2, place.Y + Height / 2)));
     }
 
+    /// <summary>Place and size on this screen.</summary>
+    /// <param name="wanted">Where the user dragged it to.</param>
+    protected virtual (Rectangle Bounds, float Scale) Lay(Screen screen, Point? wanted) => Layout100(screen.WorkingArea, ScaleOf(screen), DesignSize, wanted, Home);
+
+    protected float ScaleNow => _scale;
+
     private void Fit(Screen screen)
     {
-        var (bounds, scale) = Layout100(screen.WorkingArea, ScaleOf(screen), DesignSize,
-            _movedByUser ? Location : null, Home);
+        var (bounds, scale) = Lay(screen, _movedByUser ? Location : null);
         _scale = scale;
         Bounds = bounds;
         Invalidate();
