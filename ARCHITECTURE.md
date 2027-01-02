@@ -121,6 +121,8 @@ with a repeated one, which costs time too, so a PC that is a little too slow fal
   (`setpts` prints the clock for every 15th one)?
 - **Too slow** (more than 2.5 s behind, or less than 75 % of the pictures) for 6 s: 60 → 30 pictures per second; below 30 after 12 s → 20 → 15.
   After 90 s without trouble back to 30, at most twice. The size stays, or the parts could not be joined.
+- **Webcam that repeats one picture** for 4 s (`CameraFeed.LookForFreeze`): a sensor has noise, so equal bytes mean that the camera hangs. It is opened
+  again, at most twice until it moved for 20 s, because a covered lens or a virtual camera may stand still on purpose.
 - **Dead capture** (since v0.8.0 never taken for a slow PC): the file does not grow for 3 s, or no picture comes from the screen any more
   although the file grows. The second case exists because FFmpeg repeats the last picture for ever while the webcam goes on. Message, side panel
   and tray; after 5 s the process is ended (`KillAsync`) and a new one started; the third time in 5 minutes with another capture method.
@@ -189,11 +191,25 @@ zoom. On Stop, `ZoomRenderer` cuts the video at key frames around the zoomed ran
 renders only those with `zoompan` (pieces of about 10 seconds side by side, because the filter uses one core), and joins everything with stream copy. The parts must have the same
 H.264 header (`Mp4File.AvcConfig`); if they do not, the whole segment is rendered.
 
+### Saving a recording quickly
+
+- Only the pieces with a zoom are made again (`ZoomRenderer`), in pieces of about 10 s. The others are copied. Copied and new pieces have to be decoded in the
+  same way; `Mp4File.SameDecoding` ignores what does not matter for that (notes for the player, level). Before v0.8.1 any difference made the whole video again.
+- The first pieces are made with and without reading the video by the graphics chip; the quicker way is kept (`StartCache` "zoomread").
+- The noise network is the slow part of the sound, so `VoiceCleaner.CleanAsync` cuts the voice into up to 4 pieces, which fit to the sample.
+- A recording of one part: its sound is encoded while the zoom is made, and the end only copies.
+
 ### Look of the windows (`Ui.cs`, `Icons.cs`, `MainLayout.cs`)
 
 - All parts are own small controls of WinForms (`FlatButton`, `Toggle`, `FlatCombo`, `FlatSlider`, `PickCard`, `CardPanel`, `PagePanel`), no extra library.
   Sizes are written for 100 % and multiplied with `Dpi()` when they are placed, so nothing is scaled twice.
 - `MainForm.cs` has what the window does, `MainLayout.cs` how it looks. `Ui` has the light and dark colours, `EditorUi` those of the editor, which is always dark.
+- Width of a text: always `Ui.Wide`. `TextRenderer.MeasureText` with `EndEllipsis` and no size gives the width of the shortened text. Mono does not do that,
+  real Windows Forms does, so test the layout there (any self-contained Windows Forms program has the runtime, it also runs under Wine).
+- `PagePanel` scrolls by itself. Do not use `AutoScroll` for pages: it scrolls sideways when a control is a little too wide, and when the focus moves.
+- `SavePanel` lies over the recorder (and the editor) while a video is saved. `SaveClock` makes one percent number of the works that run side by side
+  (zoom, sound) and after them (writing); it learns their speed and `StartCache` keeps it ("speed").
+- `SoundLevels` opens the microphone only for the page "Sound" and closes it for a recording.
 - Icons are SVG paths drawn with GDI+, no icon font (Windows 10 does not have the newer one).
 - `Waveform` reads each sound once, one after the other with idle priority, 50 values per second. `TimelineView` paints it.
 
