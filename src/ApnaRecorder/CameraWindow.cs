@@ -6,8 +6,8 @@ namespace ApnaRecorder;
 
 /// <summary>
 /// Live webcam picture on the screen while recording. Shows exactly the pictures that go into
-/// the video: same background, same size, not mirrored. Windows leaves this window
-/// out of the recording, so the webcam is not in the video twice, unless the user wants all panels there.
+/// the video: same background, same size, not mirrored. Windows always leaves this window
+/// out of the recording, because the webcam is already in the video; else it would be there twice.
 /// Can be dragged; the small x hides it. Never takes the keyboard focus.
 /// </summary>
 public sealed class CameraWindow : FloatingPanel
@@ -30,6 +30,10 @@ public sealed class CameraWindow : FloatingPanel
     private bool _hasPicture;
 
     protected override SizeF DesignSize => _design;
+    protected override bool MayBeSeen => false;
+
+    /// <summary>This Windows would record the window, so it must not be shown.</summary>
+    public bool WouldBeRecorded => !IsLeftOut;
 
     /// <summary>Bottom right corner of the recorded area, where the picture is in the video too.</summary>
     protected override Point Home(Rectangle area, Size size, int margin) =>
