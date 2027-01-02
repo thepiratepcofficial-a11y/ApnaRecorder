@@ -71,6 +71,11 @@ public static class StartCache
     /// <summary>True only the first time since the app was started.</summary>
     public static bool FirstCheck(string key) { lock (Lock) return Checked.Add(key); }
 
+    public static void Forget(string kind, Func<string, bool> value)
+    {
+        lock (Lock) foreach (var k in Known.Where(k => k.Key.Kind == kind && value(k.Value)).Select(k => k.Key).ToList()) Known.Remove(k);
+    }
+
     public static void Forget(params string[] kinds)
     {
         lock (Lock) foreach (var k in Known.Keys.Where(k => kinds.Contains(k.Kind)).ToList()) Known.Remove(k);
