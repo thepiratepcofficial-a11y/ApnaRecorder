@@ -102,7 +102,7 @@ public static class CaptureCommand
         // FFmpeg pauses an input while it waits for another one. The screen waits about 0.1 s for each webcam picture, and a capture that
         // is paused loses pictures: with a webcam only a quarter of them came at 60 per second, on every PC. This option (our patch 0007)
         // says that the inputs are live, and lets 16 pictures wait. Not without a webcam: pictures on the graphics card are only 8.
-        if (webcam) sb.Append("-thread_queue_size 16 ");
+        if (webcam && !s.PlainInputs) sb.Append("-thread_queue_size 16 ");
         AppendScreenInput(sb, s, method, w, h, inSource ? $",{FirstFrameClock},{onGpu}".TrimEnd(',') : "");
         string chain = inSource ? after : $"{FirstFrameClock},{onGpu}{after}";
 
