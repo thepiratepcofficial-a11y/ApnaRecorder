@@ -263,10 +263,17 @@ public static class Ffmpeg
         try
         {
             var s = settings.Clone();
-            s.WebcamPipeName = null; // same screen command as with a webcam, only without its picture
-            var (exit, log) = await RunAsync(ffmpegPath, CaptureCommand.Build(s, method, file, seconds: 0.4),
-                TimeSpan.FromSeconds(8), ct, _ => { }, folder: Pointers.Folder);
+            // With a webcam the real thing is tested: the screen and a stream of (invisible) webcam pictures, mixed into a file. Before v0.8.0 only
+            // the screen was tested, and on some PCs a recording with a webcam then never got a picture.
+            DateTime? begun = null;
+            using var pipe = s.WebcamEnabled ? new CameraPipe(CaptureCommand.WebcamBox(s).Size, s.Fps, _ => null, () => begun ??= DateTime.UtcNow) : null;
+            s.WebcamPipeName = pipe?.Name;
+            double length = pipe != null ? 1.0 : 0.4;
+            var (exit, log) = await RunAsync(ffmpegPath, CaptureCommand.Build(s, method, file, seconds: length),
+                TimeSpan.FromSeconds(method == CaptureMethod.WgcCopy ? 4.5 : 5), ct, _ => { }, folder: Pointers.Folder);
             bool ok = exit == 0 && File.Exists(file) && new FileInfo(file).Length > 1000;
+            // The graphics chip only does it in a way for which it was not made (seen: Intel HD 520). That works for a moment and then stops.
+            if (ok && log.Contains("Could not create the texture", StringComparison.Ordinal)) return (false, "only works for a moment: " + log);
             return (ok, log);
         }
         catch (Exception ex) when (ex is not OperationCanceledException) { return (false, ex.Message); }
@@ -327,7 +334,40 @@ public static class Ffmpeg
             if (StartCache.Get("pointer", PointerKey(s)) is not { } pointer) return null;
             s.EvenPointer = pointer == "yes";
         }
-        return Enum.TryParse<CaptureMethod>(StartCache.Get("method", MethodKey(s)), out var method) ? method : null;
+        var known = StartCache.Get("method", MethodKey(s));
+        s.PlainInputs = known?.EndsWith(Plain, StringComparison.Ordinal) == true;
+        return Enum.TryParse<CaptureMethod>(known?.Replace(Plain, ""), out var method) ? method : null;
+    }
+
+    private const string Plain = "+plain";
+
+    // ---- ways to capture that do not work on this PC
+
+    private const int BadDays = 30; // a new driver may repair it
+
+    private static string BadKey(RecordingSettings s, CaptureMethod method) => $"{method}|{s.MonitorAdapter}|{(s.WebcamEnabled ? "webcam" + (s.PlainInputs ? Plain : "") : "")}";
+    private static int Today => (int)(DateTime.UtcNow - DateTime.UnixEpoch).TotalDays;
+
+    /// <summary>Remembers that this way did not work, so no start of a recording waits for it again. "Check my PC" tries everything again.</summary>
+    public static void MarkBad(RecordingSettings s, CaptureMethod method)
+    {
+        if (method == CaptureMethod.Gdi) return; // the last one has to stay
+        StartCache.Set("bad", BadKey(s, method), Today.ToString());
+        StartCache.Forget("method", chosen => chosen.Replace(Plain, "") == method.ToString()); // other settings may have chosen it
+    }
+
+    public static bool IsBad(RecordingSettings s, CaptureMethod method) => int.TryParse(StartCache.Get("bad", BadKey(s, method)), out var day) && Today - day <= BadDays;
+
+    /// <summary>The ways to record that are left, the best first. With a webcam the last light one comes a second time with plain inputs.</summary>
+    public static List<(CaptureMethod Method, bool Plain)> Ways(RecordingSettings settings)
+    {
+        var s = settings.Clone();
+        var all = Candidates(s);
+        var ways = all.Where(m => m != CaptureMethod.Gdi).Select(m => (Method: m, Plain: false)).ToList();
+        if (s.WebcamEnabled && all.Contains(CaptureMethod.CpuConvert)) ways.Add((CaptureMethod.CpuConvert, true));
+        ways = ways.Where(w => { s.PlainInputs = w.Plain; return !IsBad(s, w.Method); }).ToList();
+        ways.Add((CaptureMethod.Gdi, false));
+        return ways;
     }
 
     private static readonly SemaphoreSlim Testing = new(1, 1);
@@ -343,7 +383,7 @@ public static class Ffmpeg
     {
         var s = settings.Clone();
         bool again = s.RecordCursor && s.EvenPointer && StartCache.Get("pointer", PointerKey(s)) == "no" && StartCache.FirstCheck("pointer " + PointerKey(s));
-        again |= KnownMethod(s) is { } known && known != Candidates(s)[0] && StartCache.FirstCheck(MethodKey(s));
+        again |= KnownMethod(s) is { } known && (known, s.PlainInputs) != Ways(s)[0] && StartCache.FirstCheck(MethodKey(s));
         if (again || !IsPrepared(settings) && StartCache.FirstCheck("test " + MethodKey(s))) await FindCaptureMethodAsync(ffmpegPath, settings.Clone(), again, ct);
     }
 
@@ -358,34 +398,38 @@ public static class Ffmpeg
             await CheckPointerAsync(ffmpegPath, s, again, ct);
             var found = CaptureMethod.Gdi;
             bool slow = false;
-            foreach (var method in Candidates(s))
+            bool foundPlain = false;
+            foreach (var (method, plain) in Ways(s))
             {
                 if (method == CaptureMethod.Gdi || slow && method == CaptureMethod.CpuConvert) break;
-                bool works = false;
+                bool works = false, hung = false;
                 double took = 0;
-                for (int attempt = 1; attempt <= 2 && !works; attempt++)
+                s.PlainInputs = plain;
+                for (int attempt = 1; attempt <= 2 && !works && !hung; attempt++)
                 {
                     if (attempt == 2) await Task.Delay(400, ct);
                     var watch = Stopwatch.StartNew();
                     (works, var log) = await ProbeCaptureAsync(ffmpegPath, s, method, ct);
                     took = watch.Elapsed.TotalSeconds;
-                    Note($"{CaptureCommand.FriendlyName(method)}: {(works ? "works" : "failed, " + Short(log))}, {watch.Elapsed.TotalSeconds:0.0} s");
-                    if (!works && watch.Elapsed.TotalSeconds > 5) break; // it hangs: the second time would only take as long again
+                    Note($"{CaptureCommand.FriendlyName(method)}{(s.WebcamEnabled ? " with webcam" : "")}{(plain ? ", plain inputs" : "")}: {(works ? "works" : "failed, " + Short(log))}, {took:0.0} s");
+                    hung = !works && took > 3; // the second time would only take as long again
                 }
-                if (!works) continue;
-                if (found == CaptureMethod.Gdi || slow) found = method;
+                if (!works) { MarkBad(s, method); continue; }
+                if (found == CaptureMethod.Gdi || slow) (found, foundPlain) = (method, plain);
                 // On an old PC Windows needs seconds before it gives the first picture, and that again after each pause. Another way
                 // that also leaves the work to the graphics chip is better then.
                 slow = !slow && method == CaptureMethod.WgcCopy && took > 3;
                 if (!slow) break;
             }
-            StartCache.Set("method", MethodKey(s), found.ToString());
+            s.PlainInputs = foundPlain;
+            StartCache.Set("method", MethodKey(s), found + (foundPlain ? Plain : ""));
             return found;
         }
         finally { Testing.Release(); }
     }
 
-    public static void ForgetCaptureMethods() => StartCache.Forget("method", "pointer");
+    /// <param name="all">Also what did not work: everything is tried again.</param>
+    public static void ForgetCaptureMethods(bool all = false) => StartCache.Forget(all ? new[] { "method", "pointer", "bad" } : new[] { "method", "pointer" });
 
     public static string Quote(string path) => "\"" + path.Replace("\"", "\\\"") + "\"";
 }
