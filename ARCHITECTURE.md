@@ -206,6 +206,9 @@ H.264 header (`Mp4File.AvcConfig`); if they do not, the whole segment is rendere
 - `MainForm.cs` has what the window does, `MainLayout.cs` how it looks. `Ui` has the light and dark colours, `EditorUi` those of the editor, which is always dark.
 - Width of a text: always `Ui.Wide`. `TextRenderer.MeasureText` with `EndEllipsis` and no size gives the width of the shortened text. Mono does not do that,
   real Windows Forms does, so test the layout there (any self-contained Windows Forms program has the runtime, it also runs under Wine).
+- Scrolling moves one panel and nothing else (`PagePanel.ScrollTo`): no `Arrange` while it moves, and `RedrawWindow` paints what came into view in the same step. The list of videos is as high as its rows, so the page is the only thing that scrolls.
+- The live webcam window (`CameraWindow`) is never recorded, whatever the switch says: FFmpeg already puts the webcam into the video. In zoomed parts `ZoomRenderer` fills the place of the recorded webcam with the colours beside it before it zooms, else the webcam is there a second time, larger.
+- `FloatingPanel.KeepInFront` (about once a second) puts the panels back in front when another program covers them. Windows that stay stronger, such as the start menu, are remembered and left alone. `DrawOverlay` covers all monitors.
 - `PagePanel` scrolls by itself. Do not use `AutoScroll` for pages: it scrolls sideways when a control is a little too wide, and when the focus moves.
 - `SavePanel` lies over the recorder (and the editor) while a video is saved. `SaveClock` makes one percent number of the works that run side by side
   (zoom, sound) and after them (writing); it learns their speed and `StartCache` keeps it ("speed").
