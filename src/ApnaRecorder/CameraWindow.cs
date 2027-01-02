@@ -128,7 +128,7 @@ public sealed class CameraWindow : FloatingPanel
     {
         var state = g.Save();
         g.ResetTransform(); // real screen pixels, so at the same size nothing is scaled
-        g.InterpolationMode = ClientSize == _bitmap.Size ? InterpolationMode.NearestNeighbor : InterpolationMode.HighQualityBilinear;
+        g.InterpolationMode = ClientSize == _design100 ? InterpolationMode.NearestNeighbor : InterpolationMode.HighQualityBilinear;
         g.PixelOffsetMode = PixelOffsetMode.Half;
         // An error here would make Windows Forms paint a red cross from now on, whatever comes.
         try { lock (_bitmap) if (!_closed) g.DrawImage(_bitmap, new Rectangle(Point.Empty, ClientSize)); }
