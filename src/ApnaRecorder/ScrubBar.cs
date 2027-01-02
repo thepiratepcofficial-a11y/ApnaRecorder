@@ -29,8 +29,8 @@ public sealed class ScrubBar : Control
 
     private float Dpi => DeviceDpi / 96f;
     private int S(double v) => (int)Math.Round(v * Dpi);
-    private Rectangle PlayArea => new(S(6), (Height - S(30)) / 2, S(34), S(30));
-    private Rectangle Bar => new(S(126), Height / 2 - S(4), Math.Max(S(20), Width - S(126) - S(92)), S(8));
+    private Rectangle PlayArea => new(S(10), (Height - S(30)) / 2, S(40), S(30));
+    private Rectangle Bar => new(S(138), Height / 2 - S(4), Math.Max(S(20), Width - S(138) - S(92)), S(8));
     private float X(double time) => Bar.X + (float)(_length <= 0 ? 0 : Math.Clamp(time / _length, 0, 1) * Bar.Width);
     private double Time(int x) => Math.Clamp((x - Bar.X) / (double)Bar.Width, 0, 1) * _length;
 
@@ -105,30 +105,29 @@ public sealed class ScrubBar : Control
         var g = e.Graphics;
         g.SmoothingMode = SmoothingMode.AntiAlias;
         bool any = _length > 0;
-        using (var back = new SolidBrush(_overPlay && any ? ControlPaint.Light(EditorUi.Accent, 0.3f) : any ? EditorUi.Accent : Color.FromArgb(60, 60, 70)))
+        using (var back = new SolidBrush(_overPlay && any ? Ui.Mix(EditorUi.Accent, Color.White, 0.25) : any ? EditorUi.Accent : EditorUi.Field))
         using (var shape = Round(PlayArea, S(6))) g.FillPath(back, shape);
-        float cx = PlayArea.X + PlayArea.Width / 2f, cy = Height / 2f;
-        if (_playing) { g.FillRectangle(Brushes.White, cx - S(6), cy - S(7), S(4), S(14)); g.FillRectangle(Brushes.White, cx + S(2), cy - S(7), S(4), S(14)); }
-        else g.FillPolygon(Brushes.White, new[] { new PointF(cx - S(5), cy - S(8)), new PointF(cx + S(8), cy), new PointF(cx - S(5), cy + S(8)) });
+        int icon = S(18);
+        Icons.Draw(g, _playing ? "pause" : "play", new RectangleF(PlayArea.X + (PlayArea.Width - icon) / 2f, PlayArea.Y + (PlayArea.Height - icon) / 2f, icon, icon), any ? EditorUi.GoInk : EditorUi.Dim);
 
         using var font = new Font("Consolas", 11, FontStyle.Bold);
         const TextFormatFlags middle = TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding | TextFormatFlags.SingleLine;
         TextRenderer.DrawText(g, EditorForm.Time(_position), font, new Rectangle(PlayArea.Right, 0, Bar.X - PlayArea.Right - S(12), Height), EditorUi.Text, middle | TextFormatFlags.Right);
         TextRenderer.DrawText(g, EditorForm.Time(_length), font, new Rectangle(Bar.Right + S(12), 0, Width - Bar.Right - S(14), Height), EditorUi.Dim, middle | TextFormatFlags.Left);
 
-        using (var rest = new SolidBrush(Color.FromArgb(84, 84, 96)))
+        using (var rest = new SolidBrush(EditorUi.Field))
         using (var shape = Round(Bar, S(4))) g.FillPath(rest, shape);
         if (!any) return;
         float x = X(_position);
         if (x - Bar.X > 1)
-            using (var played = new SolidBrush(Color.FromArgb(255, 70, 70)))
+            using (var played = new SolidBrush(EditorUi.Accent))
             using (var shape = Round(new RectangleF(Bar.X, Bar.Y, x - Bar.X, Bar.Height), S(4))) g.FillPath(played, shape);
         using (var mark = new Pen(Color.FromArgb(210, 255, 255, 255), S(1.5)))
             foreach (double cut in _cuts) g.DrawLine(mark, X(cut), Bar.Y - S(3), X(cut), Bar.Bottom + S(3));
         float r = S(_dragging || _overBar ? 10 : 8.5);
-        g.FillEllipse(Brushes.White, x - r, cy - r, 2 * r, 2 * r);
-        using var ring = new Pen(Color.FromArgb(255, 70, 70), S(2.5));
-        g.DrawEllipse(ring, x - r, cy - r, 2 * r, 2 * r);
+        g.FillEllipse(Brushes.White, x - r, Height / 2f - r, 2 * r, 2 * r);
+        using var ring = new Pen(EditorUi.Accent, S(2.5));
+        g.DrawEllipse(ring, x - r, Height / 2f - r, 2 * r, 2 * r);
     }
 
     private static GraphicsPath Round(RectangleF r, float radius)
