@@ -440,7 +440,7 @@ public class CardPanel : Panel
                     int w = p.Share > 0 ? (int)(width * p.Share / shares) : Math.Min(Natural(p), room);
                     int h = p.Control is Label l ? TextRenderer.MeasureText(l.Text.Length == 0 ? " " : l.Text, l.Font, new Size(w, 2000), TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix).Height + this.Dpi(2) : this.Dpi(p.Height);
                     if (p.Control is WebcamSketch) h = w * 9 / 16;
-                    if (p.Control is ListBox) h = ListHeight;
+                    if (p.Control is VideoList list) h = list.FullHeight;
                     p.Control.SetBounds(x, y + label + (p.Control is TextBox or ComboBox ? Math.Max(0, (h - p.Control.Height) / 2) : 0), w, h);
                     high = Math.Max(high, h);
                     x += w + between;
@@ -455,7 +455,6 @@ public class CardPanel : Panel
 
     /// <summary>Parts that do not belong to the present choice. (Visible is also false for everything on a page that is not open.)</summary>
     private readonly HashSet<Control> _hidden = new();
-    public int ListHeight { get; set; } = 240;
     private readonly List<(Control Of, string Text)> _labels = new();
 
     public void Show(Control c, bool show) { c.Visible = show; if (show) _hidden.Remove(c); else _hidden.Add(c); }
@@ -489,7 +488,7 @@ public sealed class PagePanel : Panel
     private readonly string _title, _text;
     private readonly List<CardPanel[]> _rows = new();
     private readonly Sheet _sheet = new();
-    private bool _busy;
+    private bool _busy, _hasBar;
     private int _top, _high, _grip = -1; // scrolled so far, height of everything, where the bar was taken
 
     public IEnumerable<CardPanel> Cards => _rows.SelectMany(r => r);
@@ -522,9 +521,14 @@ public sealed class PagePanel : Panel
         top = Math.Clamp(top, 0, Most);
         if (top == _top && _sheet.Top == -top) return;
         _top = top;
-        _sheet.Location = new Point(0, -top);
-        Invalidate();
+        _busy = true; // only the sheet moves; putting everything in its place again at every step made the page dance
+        try { _sheet.Location = new Point(0, -top); } finally { _busy = false; }
+        Invalidate(new Rectangle(Width - this.Dpi(14), 0, this.Dpi(14), Height));
+        // Everything that came into view is painted now and at once, not one control after the other.
+        if (IsHandleCreated) RedrawWindow(Handle, IntPtr.Zero, IntPtr.Zero, 0x80 | 0x100); // ALLCHILDREN | UPDATENOW
     }
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")] private static extern bool RedrawWindow(IntPtr window, IntPtr part, IntPtr region, uint how);
 
     private void Reveal(Control c)
     {
@@ -536,7 +540,15 @@ public sealed class PagePanel : Panel
     protected override void OnMouseWheel(MouseEventArgs e) { base.OnMouseWheel(e); Wheel(e.Delta); }
 
     /// <summary>The wheel was turned here, or over a part that does not use it.</summary>
-    public void Wheel(int delta) => ScrollTo(_top - delta * this.Dpi(90) / 120);
+    public void Wheel(int delta)
+    {
+        // A touchpad sends many tiny steps; what is less than a pixel counts for the next one.
+        int way = _rest + delta * this.Dpi(90);
+        _rest = way % 120;
+        ScrollTo(_top - way / 120);
+    }
+
+    private int _rest;
 
     public void Arrange()
     {
@@ -546,9 +558,10 @@ public sealed class PagePanel : Panel
         {
             // The bar needs a strip on the right, which makes the cards narrower and perhaps higher.
             int bar = this.Dpi(14);
-            _high = Place(Width);
-            if (_high > Height) _high = Place(Width - bar);
-            _sheet.SetBounds(0, -(_top = Math.Clamp(_top, 0, Most)), _high > Height ? Width - bar : Width, Math.Max(_high, Height));
+            // Begins with what was right the last time, so nothing is moved there and back.
+            _high = Place(_hasBar ? Width - bar : Width);
+            if (_high > Height != _hasBar) { _hasBar = !_hasBar; _high = Place(_hasBar ? Width - bar : Width); }
+            _sheet.SetBounds(0, -(_top = Math.Clamp(_top, 0, Most)), _hasBar ? Width - bar : Width, Math.Max(_high, Height));
         }
         finally { _busy = false; }
         Invalidate();
@@ -564,7 +577,6 @@ public sealed class PagePanel : Panel
             int each = (width - gap * (columns - 1)) / columns;
             foreach (var card in row)
             {
-                card.ListHeight = Math.Max(this.Dpi(224), Height - this.Dpi(250));
                 int h = card.Arrange(each);
                 card.SetBounds(x, y, each, h);
                 high = Math.Max(high, h);
@@ -699,6 +711,16 @@ public sealed class WebcamSketch : Control
 public sealed class VideoList : ListBox
 {
     public event Action? PlayClicked, EditClicked;
+
+    /// <summary>It is as high as all its rows, and the page scrolls. Two things that scroll in one another moved against each other.</summary>
+    public int FullHeight => Math.Max(1, Items.Count) * this.Dpi(56) + 2;
+
+    protected override void OnMouseWheel(MouseEventArgs e)
+    {
+        if (e is HandledMouseEventArgs handled) handled.Handled = true;
+        for (Control? c = Parent; c != null; c = c.Parent) if (c is PagePanel page) { page.Wheel(e.Delta); return; }
+    }
+
     private (int Row, int Button) _over = (-1, -1);
 
     public VideoList()
