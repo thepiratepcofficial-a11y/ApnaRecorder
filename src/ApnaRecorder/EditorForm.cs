@@ -13,14 +13,15 @@ public sealed class EditorForm : Form
     private readonly EditProject _project = new();
     private readonly EditorPreview _preview;
     private readonly PreviewScreen _screen = new() { Dock = DockStyle.Fill };
-    private readonly ScrubBar _scrub = new() { Dock = DockStyle.Bottom, Height = 40 };
+    private readonly ScrubBar _scrub = new() { Dock = DockStyle.Bottom, Height = 46 };
     private readonly TimelineView _timeline = new() { Dock = DockStyle.Bottom, Height = 190 };
     private readonly EditorPanel _panel;
     private readonly Label _status = new() { Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleLeft, ForeColor = EditorUi.Dim, AutoEllipsis = true };
     private readonly ProgressBar _progress = new() { Dock = DockStyle.Right, Width = 220, Maximum = 1000, Visible = false };
     private readonly Label _saving = new() { Dock = DockStyle.Right, Width = 190, TextAlign = ContentAlignment.MiddleRight, ForeColor = EditorUi.Text, Visible = false, Padding = new Padding(0, 0, 8, 0) };
-    private readonly Button _cancel, _play, _split, _delete, _freeze, _remove, _keep, _undo, _redo, _voice, _group, _ungroup;
-    private readonly FlowLayoutPanel _tools;
+    private readonly FlatButton _cancel, _split, _delete, _freeze, _remove, _keep, _undo, _redo, _voice, _group, _ungroup;
+    private readonly ToolRow _tools = new() { Dock = DockStyle.Bottom, Height = 46, BackColor = EditorUi.Side };
+    private readonly TopBar _top = new() { Dock = DockStyle.Top, Height = 48, BackColor = EditorUi.Side };
     private readonly LibraryPanel _library;
     private readonly ValueSlider _zoom;
     private readonly ToolTip _tips = new() { AutoPopDelay = 12000 };
@@ -48,47 +49,56 @@ public sealed class EditorForm : Form
         BackColor = EditorUi.Back;
         ForeColor = EditorUi.Text;
         ClientSize = new Size(1420, 820);
-        MinimumSize = new Size(980, 560);
+        MinimumSize = new Size(860, 560);
         StartPosition = FormStartPosition.CenterScreen;
         KeyPreview = true;
         AllowDrop = true;
 
-        _tools = new FlowLayoutPanel { Dock = DockStyle.Bottom, AutoSize = true, Padding = new Padding(6, 2, 6, 2), BackColor = EditorUi.Back };
-        Button Tool(string text, string tip, Action click, Color? back = null)
+        FlatButton Tool(string text, string icon, string tip, Action click, bool right = false)
         {
-            var b = EditorUi.Button(text, click, 0, back);
+            var b = new FlatButton { Text = text, Icon = icon, Look = ButtonLook.DarkPlain, Font = new Font("Segoe UI", 9) };
+            b.Click += (_, _) => click();
             _tips.SetToolTip(b, tip);
-            _tools.Controls.Add(b);
+            _tools.Add(b, right);
             return b;
         }
-        _play = Tool("▶ Play", "Play or pause (space bar)", TogglePlay, EditorUi.Accent);
-        _play.Width = 92;
-        _voice = Tool("■ Stop voice", "End the voice recording", ToggleVoice, Color.FromArgb(190, 32, 32));
-        _voice.Visible = false;
-        _split = Tool("✂ Split", "Cut at the red line (S)", Split);
-        _delete = Tool("🗑 Delete", "Delete what is selected (Del)", Delete);
-        _freeze = Tool("❄ Freeze", "Let the picture stand still for 2 seconds at the red line", () => _project.FreezeAt(_timeline.Position, 2));
-        Tool("[ From", "Selected part begins at the red line (I). Or drag in the strip at the top of the time line.", () => MarkRange(start: true));
-        Tool("To ]", "Selected part ends at the red line (O)", () => MarkRange(start: false));
-        _remove = Tool("Cut part", "Remove the selected part", () => EditRange(_project.Remove));
-        _keep = Tool("Keep part", "Keep only the selected part", () => EditRange(_project.Keep));
-        _group = Tool("Group", "Selected parts stay together (Ctrl+G). Select several: Ctrl + click, or draw a frame in the empty area of the time line.", GroupSelected);
-        _ungroup = Tool("Ungroup", "Take the group apart (Ctrl+Shift+G)", UngroupSelected);
-        _undo = Tool("↶ Undo", "Ctrl+Z", _project.Undo);
-        _redo = Tool("↷ Redo", "Ctrl+Y", _project.Redo);
-        _zoom = new ValueSlider("Time line zoom", 0, 1, 0, _ => "", v => _timeline.ZoomPart = v) { Width = 120, Height = 34, BackColor = EditorUi.Back, Margin = new Padding(8, 2, 3, 2), Font = new Font("Segoe UI", 8) };
+        _voice = Tool("Stop voice", "stop", "End the voice recording", ToggleVoice);
+        _voice.Fill = Ui.Record;
+        _tools.Show(_voice, false);
+        _split = Tool("Split", "edit", "Cut at the red line (S)", Split);
+        _delete = Tool("Delete", "trash", "Delete what is selected (Del)", Delete);
+        _freeze = Tool("Freeze picture", "freeze", "Let the picture stand still for 2 seconds at the red line", () => _project.FreezeAt(_timeline.Position, 2));
+        Tool("From here", "from", "The selected part begins at the red line (I). Or drag in the strip at the top of the time line.", () => MarkRange(start: true));
+        Tool("To here", "to", "The selected part ends at the red line (O)", () => MarkRange(start: false));
+        _remove = Tool("Cut out this part", "cutpart", "Remove the selected part: first mark it with \"From here\" and \"To here\", or drag in the strip at the top of the time line", () => EditRange(_project.Remove));
+        _keep = Tool("Keep only this part", "keep", "Keep only the selected part", () => EditRange(_project.Keep));
+        _group = Tool("Group", "group", "Selected parts stay together (Ctrl+G). Select several: Ctrl + click, or draw a frame in the empty area of the time line.", GroupSelected);
+        _ungroup = Tool("Ungroup", "ungroup", "Take the group apart (Ctrl+Shift+G)", UngroupSelected);
+        _zoom = new ValueSlider("Time line size", 0, 1, 0, _ => "", v => _timeline.ZoomPart = v) { Width = 130, Height = 36, BackColor = EditorUi.Side, Font = new Font("Segoe UI", 8) };
         _tips.SetToolTip(_zoom, "Zoom of the time line. Also: Ctrl + mouse wheel.");
-        _tools.Controls.Add(_zoom);
-        Tool("Fit", "Show the whole video in the time line", _timeline.Fit);
-        Tool("⚙ Export", "Shape (16:9, Reels 9:16), format, size, save", () => { _timeline.Select(Pick.None); _panel!.ShowFor(Pick.None, _timeline.SelectedIds); }, EditorUi.Go);
+        _tools.Add(_zoom, right: true);
+        Tool("Show all", "fit", "Show the whole video in the time line", _timeline.Fit, right: true);
 
-        _library = new LibraryPanel(_tips) { Dock = DockStyle.Left, Width = 216 };
+        FlatButton Top(string text, string icon, string tip, Action click, ButtonLook look = ButtonLook.DarkPlain)
+        {
+            var b = new FlatButton { Text = text, Icon = icon, Look = look, Font = new Font("Segoe UI", 9.5f, look == ButtonLook.DarkGo ? FontStyle.Bold : FontStyle.Regular) };
+            b.Click += (_, _) => click();
+            _tips.SetToolTip(b, tip);
+            _top.Add(b);
+            return b;
+        }
+        _undo = Top("Undo", "undo", "Ctrl+Z", _project.Undo);
+        _redo = Top("Redo", "redo", "Ctrl+Y", _project.Redo);
+        Top("Recorder", "rec", "Back to the recorder window. This editor stays open.", ShowRecorder, ButtonLook.Dark);
+        Top("Save video", "export", "Shape (16:9, Reels 9:16), format, size, save", () => { _timeline.Select(Pick.None); _panel!.ShowFor(Pick.None, _timeline.SelectedIds); _panel.AutoScrollPosition = Point.Empty; }, ButtonLook.DarkGo);
+
+        _library = new LibraryPanel(_tips) { Dock = DockStyle.Left, Width = 308 };
         _library.Used += item => Use(item, null, null);
         _library.Dragged += DragItem;
         _library.Cancelled += ClearHints;
 
-        var bottom = new Panel { Dock = DockStyle.Bottom, Height = 32, Padding = new Padding(10, 3, 10, 3), BackColor = EditorUi.Side };
-        _cancel = EditorUi.Button("Cancel", CancelSaving, 80);
+        var bottom = new Panel { Dock = DockStyle.Bottom, Height = 32, Padding = new Padding(12, 3, 10, 3), BackColor = EditorUi.Back };
+        _cancel = EditorUi.Button("Cancel", CancelSaving, 80, icon: "");
         _cancel.Dock = DockStyle.Right;
         _cancel.Visible = false;
         bottom.Controls.Add(_status);
@@ -96,7 +106,7 @@ public sealed class EditorForm : Form
         bottom.Controls.Add(_progress);
         bottom.Controls.Add(_cancel);
 
-        _panel = new EditorPanel(_project) { Dock = DockStyle.Right, Width = 326, ExportPage = MakeExportPage };
+        _panel = new EditorPanel(_project) { Dock = DockStyle.Right, Width = 340, ExportPage = MakeExportPage };
         _panel.DetachSound += index => { if (_project.DetachSound(index) is { } id) _timeline.Select(new Pick(PickKind.Sound, -1, id)); else _status.Text = "This clip has no sound."; };
 
         _panel.ShowTransition += PlayTransition;
@@ -107,7 +117,7 @@ public sealed class EditorForm : Form
         _panel.UngroupWanted += () => BeginInvoke(UngroupSelected);
         _panel.DeleteWanted += () => BeginInvoke(Delete);
 
-        // The last one added is placed first: status line, time line, tools, then library and settings beside the picture.
+        // The last one added is placed first: top bar, status line, time line, tools, then library and settings beside the picture.
         Controls.Add(_screen);
         Controls.Add(_scrub); // directly below the picture
         Controls.Add(_library);
@@ -115,6 +125,7 @@ public sealed class EditorForm : Form
         Controls.Add(_tools);
         Controls.Add(_timeline);
         Controls.Add(bottom);
+        Controls.Add(_top);
         ResumeLayout(false);
         PerformLayout();
 
@@ -184,6 +195,10 @@ public sealed class EditorForm : Form
             if (_preview.IsPlaying) ShowPlaying(true);
         };
         FormClosing += OnClosing;
+        void WaveReady() { try { BeginInvoke(_timeline.ShowWaves); } catch (InvalidOperationException) { /* closing */ } }
+        Waveform.Ready += WaveReady;
+        FormClosed += (_, _) => Waveform.Ready -= WaveReady;
+        HandleCreated += (_, _) => Ui.TitleBar(this, dark: true);
         Load += (_, _) =>
         {
             var free = Screen.FromControl(this).WorkingArea; // small laptop screens
@@ -519,7 +534,7 @@ public sealed class EditorForm : Form
         if (_timeline.Position > _project.Length - 0.5) _timeline.SetPosition(0);
         _voiceWaiting = true;
         _voiceStart = _timeline.Position;
-        _voice.Visible = true;
+        _tools.Show(_voice, true);
         _status.Text = "Get ready...";
         _preview.Play(_project.State, _voiceStart, sound: false); // silent, or the microphone would record the video too
         ShowPlaying(true);
@@ -561,7 +576,7 @@ public sealed class EditorForm : Form
     {
         _voiceWaiting = false;
         _voiceNumber++;
-        if (!IsDisposed) _voice.Visible = false;
+        if (!IsDisposed) _tools.Show(_voice, false);
         if (_voiceRecorder is not { } recorder) return;
         _voiceRecorder = null;
         double seconds = (DateTime.UtcNow - recorder.StartedAtUtc).TotalSeconds, start = _voiceStart;
@@ -664,15 +679,38 @@ public sealed class EditorForm : Form
         ShowPlaying(true);
     }
 
-    private void ShowPlaying(bool playing) { _play.Text = playing ? "❚❚ Pause" : "▶ Play"; _scrub.SetPlaying(playing); }
+    private void ShowPlaying(bool playing) => _scrub.SetPlaying(playing);
+
+    private void ShowRecorder()
+    {
+        if (Application.OpenForms.OfType<MainForm>().FirstOrDefault() is not { } main) return;
+        main.Show();
+        if (main.WindowState == FormWindowState.Minimized) main.WindowState = FormWindowState.Normal;
+        main.Activate();
+    }
+
+    /// <summary>A small window gives its room to the picture: library and settings get narrower.</summary>
+    protected override void OnLayout(LayoutEventArgs e)
+    {
+        if (_panel != null && WindowState != FormWindowState.Minimized)
+        {
+            bool large = ClientSize.Width >= this.Dpi(1250), small = ClientSize.Width < this.Dpi(1000);
+            int left = this.Dpi(large ? 308 : small ? 176 : 262), right = this.Dpi(large ? 340 : small ? 250 : 290);
+            if (_library.Width != left) _library.Width = left;
+            if (_panel.Width != right) _panel.Width = right;
+        }
+        base.OnLayout(e);
+    }
 
     private void RefreshAll()
     {
         Diary.Doing = "showing the changed edit";
         _timeline.Load(_project.State);
+        _top.FileName = _project.Clips.Count == 0 ? "" : Path.GetFileNameWithoutExtension(_project.Clips[0].Media.File);
+        Waveform.Want(_ffmpeg, _project.Clips.Where(c => c.Media.HasAudio).Select(c => c.Media.File).Concat(_project.State.Sounds.Select(x => x.File)));
         _scrub.SetVideo(_project.Length, Enumerable.Range(1, Math.Max(0, _project.Clips.Count - 1)).Select(_project.State.StartOf));
         // The time line grows with its lanes, but never over the picture.
-        int height = Math.Clamp(_timeline.WantedHeight, 110 * DeviceDpi / 96, Math.Max(120, ClientSize.Height * 2 / 5));
+        int height = Math.Clamp(_timeline.WantedHeight, this.Dpi(110), Math.Max(this.Dpi(110), ClientSize.Height * 36 / 100));
         if (_timeline.Height != height) _timeline.Height = height;
         ShowSelection();
         _zoom.SetValue(_timeline.ZoomPart);
@@ -702,7 +740,7 @@ public sealed class EditorForm : Form
     private void UpdateButtons()
     {
         bool any = _project.Clips.Count > 0;
-        _split.Enabled = _freeze.Enabled = _play.Enabled = any;
+        _split.Enabled = _freeze.Enabled = any;
         _delete.Enabled = _timeline.Selected.Kind != PickKind.None || _timeline.Range != null;
         var groups = EditProject.Members(_project.State).Where(m => _timeline.SelectedIds.Contains(m.Id)).Select(m => m.Group).ToList();
         _ungroup.Enabled = groups.Any(g => g != Guid.Empty);
@@ -757,10 +795,10 @@ public sealed class EditorForm : Form
     private ExportOptions Options => new(Formats[_format], Sizes[_size], Rates[_fps],
         _quality switch { 0 => QualityPreset.High, 2 => QualityPreset.SmallFile, _ => QualityPreset.Balanced }, Megabits[_rate] * 1000, _encoder);
 
-    private Control MakeExportPage()
+    private Control MakeExportPage(int width)
     {
         var page = new FlowLayoutPanel { FlowDirection = FlowDirection.TopDown, WrapContents = false, AutoSize = true, Margin = Padding.Empty };
-        var info = new Label { AutoSize = false, Width = 286, Height = 62, ForeColor = EditorUi.Dim, Font = new Font("Segoe UI", 8.5f), Margin = new Padding(3, 8, 3, 3) };
+        var info = new Label { AutoSize = false, Width = width, Height = 84, ForeColor = EditorUi.Dim, Font = new Font("Segoe UI", 8.5f), Margin = new Padding(3, 8, 3, 3) };
         bool undoing = false;
         void Update()
         {
@@ -771,12 +809,12 @@ public sealed class EditorForm : Form
             info.Text = o.IsSound ? $"About {mb:0.0} MB" : o.Format == "gif" ? "A GIF is made small (480 pixels, 12 fps) and has no sound."
                 : $"{canvas.Width} x {canvas.Height}, {(o.Fps > 0 ? o.Fps : _project.State.Fps)} fps, up to about {mb:0} MB.\nUnchanged parts are copied: fast and without quality loss.";
         }
-        void Heading(string text) => page.Controls.Add(new Label { Text = text, Width = 286, Height = 26, Font = new Font("Segoe UI", 10, FontStyle.Bold), TextAlign = ContentAlignment.BottomLeft, Margin = new Padding(3, 6, 3, 2) });
-        ComboBox Choice(string label, string[] items, int now, Action<int> set)
+        void Heading(string text) => page.Controls.Add(new Label { Text = text, Width = width, Height = 26, Font = new Font("Segoe UI", 10, FontStyle.Bold), TextAlign = ContentAlignment.BottomLeft, Margin = new Padding(3, 6, 3, 2) });
+        FlatCombo Choice(string label, string[] items, int now, Action<int> set)
         {
-            var row = new Panel { Width = 286, Height = 32, Margin = new Padding(3) };
+            var row = new Panel { Width = width, Height = 32, Margin = new Padding(3) };
             row.Controls.Add(new Label { Text = label, Location = new Point(2, 6), AutoSize = true, Font = new Font("Segoe UI", 9) });
-            var box = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Location = new Point(78, 3), Width = 204, Font = new Font("Segoe UI", 9) };
+            var box = new FlatCombo { InEditor = true, BackColor = EditorUi.Back, ForeColor = EditorUi.Text, Location = new Point(70, 1), Width = width - 72, Font = new Font("Segoe UI", 9) };
             box.Items.AddRange(items.Cast<object>().ToArray());
             box.SelectedIndex = now;
             box.SelectedIndexChanged += (_, _) => { if (!undoing) set(box.SelectedIndex); Update(); };
@@ -794,7 +832,7 @@ public sealed class EditorForm : Form
         Choice("Pictures", new[] { "Like the video", "24 fps", "25 fps", "30 fps", "60 fps" }, _fps, i => _fps = i);
         Choice("Quality", new[] { "High", "Balanced (recommended)", "Small file" }, _quality, i => _quality = i);
         Choice("Bitrate", Megabits.Select(m => m == 0 ? "Automatic" : $"{m} Mbit/s").ToArray(), _rate, i => _rate = i);
-        var save = EditorUi.Button("Save video...", async () => await ExportAsync(), 282, EditorUi.Go);
+        var save = EditorUi.Button("Save video...", async () => await ExportAsync(), width, EditorUi.Go, "export");
         save.Height = 40;
         save.Font = new Font("Segoe UI", 11, FontStyle.Bold);
         page.Controls.Add(save);
@@ -971,5 +1009,100 @@ public sealed class EditorForm : Form
         _preview.Dispose();
         _resized.Dispose();
         _tips.Dispose();
+    }
+}
+
+/// <summary>The bar at the top of the editor: name on the left, buttons on the right.</summary>
+public sealed class TopBar : Panel
+{
+    private readonly List<FlatButton> _buttons = new();
+    private string _file = "";
+    public string FileName { get => _file; set { if (_file == value) return; _file = value; Invalidate(); } }
+
+    public TopBar() => SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+
+    public void Add(FlatButton b) { _buttons.Add(b); Controls.Add(b); }
+
+    protected override void OnLayout(LayoutEventArgs e)
+    {
+        base.OnLayout(e);
+        int x = Width - this.Dpi(10), high = this.Dpi(34);
+        for (int i = _buttons.Count - 1; i >= 0; i--)
+        {
+            _buttons[i].Short = i < 2 && Width < this.Dpi(1000); // Undo and Redo are known by their sign
+            int w = _buttons[i].Wanted();
+            _buttons[i].SetBounds(x -= w, (Height - high) / 2, w, high);
+            x -= this.Dpi(6);
+        }
+    }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        var g = e.Graphics;
+        g.Clear(BackColor);
+        g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+        int s = this.Dpi(14), x = this.Dpi(14);
+        using (var dot = new SolidBrush(Ui.Dot)) g.FillEllipse(dot, x, (Height - s) / 2f, s, s);
+        using var bold = new Font("Segoe UI", 10.5f, FontStyle.Bold);
+        x += s + this.Dpi(9);
+        TextRenderer.DrawText(g, "ApnaRecorder", bold, new Rectangle(x, 0, Width, Height), EditorUi.Text, Ui.OneLine | TextFormatFlags.NoPadding);
+        x += TextRenderer.MeasureText("ApnaRecorder", bold, Size.Empty, Ui.OneLine | TextFormatFlags.NoPadding).Width + this.Dpi(18);
+        int room = (_buttons.Count > 0 ? _buttons[0].Left : Width) - x - this.Dpi(12);
+        if (room > this.Dpi(60)) TextRenderer.DrawText(g, _file, Font, new Rectangle(x, 0, room, Height), EditorUi.Dim, Ui.OneLine | TextFormatFlags.NoPadding);
+        using var line = new Pen(EditorUi.Line);
+        g.DrawLine(line, 0, Height - 1, Width, Height - 1);
+    }
+}
+
+/// <summary>The tools above the time line in one row. When there is no room for all names, the tools used less show only their icon.</summary>
+public sealed class ToolRow : Panel
+{
+    private readonly List<(Control Control, bool Right)> _tools = new();
+    private readonly HashSet<Control> _hidden = new();
+
+    public ToolRow() => SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+
+    public void Add(Control c, bool right) { _tools.Add((c, right)); Controls.Add(c); }
+
+    public void Show(Control c, bool show)
+    {
+        c.Visible = show;
+        if (show) _hidden.Remove(c); else _hidden.Add(c);
+        PerformLayout();
+    }
+
+    protected override void OnLayout(LayoutEventArgs e)
+    {
+        base.OnLayout(e);
+        var seen = _tools.Where(t => !_hidden.Contains(t.Control)).ToList();
+        int gap = this.Dpi(2), edge = this.Dpi(10), high = this.Dpi(34);
+        int Wide(Control c) => c is FlatButton b ? b.Wanted() : this.Dpi(Width < this.Dpi(1000) ? 96 : 130);
+        var buttons = seen.Select(t => t.Control).OfType<FlatButton>().ToList();
+        foreach (var b in buttons) b.Short = false;
+        // From the right to the left only icons, until everything fits. Split and Delete keep their names.
+        for (int i = buttons.Count - 1; i >= 0 && seen.Sum(t => Wide(t.Control) + gap) + 2 * edge > Width; i--)
+            if (buttons[i].Icon is not ("edit" or "trash" or "stop")) buttons[i].Short = true;
+        int left = edge, right = Width - edge;
+        foreach (var (c, atRight) in seen)
+        {
+            if (atRight) continue;
+            int w = Wide(c);
+            c.SetBounds(left, (Height - high) / 2, w, high);
+            left += w + gap;
+        }
+        foreach (var (c, atRight) in Enumerable.Reverse(seen))
+        {
+            if (!atRight) continue;
+            int w = Wide(c);
+            c.SetBounds(right -= w, (Height - high) / 2, w, high);
+            right -= gap;
+        }
+    }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        base.OnPaint(e);
+        using var line = new Pen(EditorUi.Line);
+        e.Graphics.DrawLine(line, 0, 0, Width, 0);
     }
 }
