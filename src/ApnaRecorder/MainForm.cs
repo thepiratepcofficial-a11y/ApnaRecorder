@@ -8,84 +8,81 @@ using NAudio.Wave;
 
 namespace ApnaRecorder;
 
-public sealed class MainForm : Form
+public sealed partial class MainForm : Form
 {
     // ------------------------------------------------------------ controls
-    private readonly ComboBox _sourceKind = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 220 };
-    private readonly ComboBox _monitor = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 340 };
-    private readonly ComboBox _window = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 340 };
-    private readonly Button _refreshWindows = new() { Text = "Refresh", Width = 80 };
-    private readonly Button _selectRegion = new() { Text = "⬚ Select area...", Width = 130 };
-    private readonly Label _regionLabel = new() { Text = "No area selected", AutoSize = true };
+    private readonly FlatCombo _sourceKind = new(); // shown as four large cards
+    private readonly FlatCombo _monitor = new(), _window = new();
+    private readonly FlatButton _refreshWindows = new() { Text = "Refresh", Icon = "refresh" };
+    private readonly FlatButton _selectRegion = new() { Text = "Select area...", Icon = "area" };
+    private readonly Label _regionLabel = Plain("No area selected");
 
-    private readonly ComboBox _quality = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 220 };
-    private readonly Label _slowPc = new() { AutoSize = true, Font = new Font("Segoe UI", 8), ForeColor = Color.FromArgb(190, 90, 0), UseMnemonic = false };
-    private readonly ComboBox _fps = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 100 };
-    private readonly ComboBox _resolution = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 220 };
-    private readonly CheckBox _cursor = new() { Text = "🖱 Record mouse pointer", Checked = true, AutoSize = true };
-    private readonly CheckBox _highlight = new() { Text = "⭕ Highlight clicks (red = left, blue = right)", Checked = true, AutoSize = true };
-    private readonly ComboBox _zoomFactor = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 110 };
-    private readonly CheckBox _zoomFollow = new() { Text = "🔍 Zoom follows mouse", Checked = false, AutoSize = true };
-    private readonly Button _zoomPreview = new() { Text = "👁 Zoom preview", Width = 120 };
-    private readonly Button _zoom = new() { Text = "🔍 Zoom in", Width = 110, Height = 42, Enabled = false };
+    private readonly FlatCombo _quality = new(), _fps = new(), _resolution = new(), _zoomFactor = new();
+    private readonly Label _slowPc = Plain();
+    private readonly Toggle _cursor = new() { Text = "Record mouse pointer", Checked = true };
+    private readonly Toggle _highlight = new() { Text = "Show clicks", Hint = "Left click red, right click blue", Checked = true };
+    private readonly Toggle _zoomFollow = new() { Text = "Zoom follows the mouse" };
+    private readonly FlatButton _zoomPreview = new() { Text = "Zoom preview", Icon = "mon" };
+    private readonly FlatButton _zoom = new() { Text = "Zoom in", Icon = "zoomin", Enabled = false };
 
-    private readonly CheckBox _micOn = new() { Text = "🎙 Microphone", Checked = true, AutoSize = true };
-    private readonly ComboBox _micDevice = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 300 };
-    private readonly TrackBar _micVolume = new() { Minimum = 0, Maximum = 150, Value = 100, Width = 140, Height = 32, TickFrequency = 50 };
+    private readonly Toggle _micOn = new() { Text = "Record microphone", Checked = true };
+    private readonly FlatCombo _micDevice = new(), _systemDevice = new();
+    private readonly FlatSlider _micVolume = new(), _systemVolume = new();
+    private readonly Toggle _systemOn = new() { Text = "Record PC sound", Hint = "Videos, music, games, calls", Checked = true };
+    private readonly Toggle _clearVoice = new() { Text = "Clear voice", Hint = "Takes out fan and room noise", Checked = true };
+    private readonly FlatButton _testMic = new() { Text = "Test microphone", Icon = "mic" };
+    private readonly FlatButton _testSpeaker = new() { Text = "Test speaker", Icon = "speaker" };
+    private readonly FlatButton _detect = new() { Text = "Detect devices", Icon = "refresh" };
 
-    private readonly CheckBox _systemOn = new() { Text = "🔊 System audio (speakers)", Checked = true, AutoSize = true };
-    private readonly ComboBox _systemDevice = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 300 };
-    private readonly TrackBar _systemVolume = new() { Minimum = 0, Maximum = 150, Value = 100, Width = 140, Height = 32, TickFrequency = 50 };
-
-    private readonly CheckBox _webcamOn = new() { Text = "📷 Webcam picture-in-picture", AutoSize = true };
-    private readonly ComboBox _webcamDevice = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 300 };
-    private readonly ComboBox _webcamSize = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 150 };
-    private readonly ComboBox _webcamBackground = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 210 };
-    private readonly ComboBox _webcamShape = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 190 };
-    private readonly ComboBox _webcamBorder = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 150 };
-    private readonly Button _webcamBorderColour = new() { Text = "Border colour", Width = 130 };
+    private readonly Toggle _webcamOn = new() { Text = "Record webcam", Hint = "Small picture in the corner of the video" };
+    private readonly FlatCombo _webcamDevice = new(), _webcamSize = new(), _webcamBackground = new(), _webcamShape = new(), _webcamBorder = new();
+    private readonly WebcamSketch _sketch = new();
+    private readonly FlatButton _webcamBorderColour = new() { Text = "Border colour" };
     private Color _borderColour = Color.White;
-    private readonly Button _webcamColour = new() { Text = "Choose colour", Width = 130 };
-    private readonly CheckBox _clearVoice = new() { Text = "✨ Clear voice (no noise)", Checked = true, AutoSize = true };
-    private readonly Button _testMic = new() { Text = "🎙 Test mic", Width = 90 };
-    private readonly Button _testSpeaker = new() { Text = "🔊 Test speaker", Width = 110 };
-    private readonly Button _testWebcam = new() { Text = "📷 Test webcam", Width = 125 };
-    private readonly Button _detect = new() { Text = "🔄 Detect devices", Width = 130 };
-    private readonly Button _checkPc = new() { Text = "🖥 Check my PC", Width = 125 };
-    private readonly CheckBox _minimizeOnStart = new() { Text = "🗕 Minimize this window by itself", Checked = true, AutoSize = true };
-    private readonly ComboBox _countdown = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 190 };
+    private readonly FlatButton _webcamColour = new() { Text = "Background colour" };
+    private readonly FlatButton _testWebcam = new() { Text = "Test webcam (live picture)", Icon = "cam" };
+
+    private readonly FlatButton _checkPc = new() { Text = "Check my PC", Icon = "check" };
+    private readonly FlatButton _checkPcToo = new() { Text = "Check my PC", Icon = "check", Look = ButtonLook.Main };
+    private readonly Toggle _minimizeOnStart = new() { Text = "Minimize this window", Checked = true };
+    private readonly FlatCombo _countdown = new();
     private static readonly int[] CountdownSeconds = { 0, 3, 5, 10 };
     private Countdown? _counting;
     private bool _starting, _cancelStart;
 
-    private readonly Button _shot = new() { Text = "📸 Screenshot", Width = 130 };
-    private readonly ComboBox _shotKind = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 120 };
-    private readonly ComboBox _shotDelay = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 130 };
+    private readonly FlatButton _shot = new() { Text = "Take screenshot", Icon = "shot", Look = ButtonLook.Main };
+    private readonly FlatCombo _shotKind = new(), _shotDelay = new();
     private static readonly int[] ShotSeconds = { 0, 3, 5, 10 };
-    private readonly CheckBox _shotCopy = new() { Text = "Also copy", Checked = true, AutoSize = true };
-    private readonly Button _shotOpen = new() { Text = "📁 Folder ▾", Width = 100 };
+    private readonly Toggle _shotCopy = new() { Text = "Also copy it", Hint = "Ready to paste with Ctrl+V", Checked = true };
+    private readonly FlatButton _shotOpen = new() { Text = "Screenshot folder", Icon = "folder" };
     private string _shotFolder = Screenshot.DefaultFolder;
-    private readonly CheckBox _panelsInShot = new() { Text = "Side panel + drawer in screenshot", Checked = true, AutoSize = true };
-    private readonly CheckBox _panelsInVideo = new() { Text = "Side panel + drawer in video", AutoSize = true };
-    private readonly Label _panelsText = new() { AutoSize = true, Font = new Font("Segoe UI", 9), ForeColor = Color.FromArgb(70, 74, 86) };
+    private readonly Toggle _panelsInShot = new() { Text = "Show them in screenshots", Checked = true };
+    private readonly Toggle _panelsInVideo = new() { Text = "Show them in the video" };
+    private readonly Label _panelsText = Plain();
     private bool _shooting;
 
-    private readonly TextBox _outputFolder = new() { Width = 440 };
-    private readonly Button _browse = new() { Text = "📁 Browse...", Width = 90 };
+    private readonly TextBox _outputFolder = new() { BorderStyle = BorderStyle.FixedSingle };
+    private readonly FlatButton _browse = new() { Text = "Change...", Icon = "folder" };
+    private readonly Toggle _dark = new() { Text = "Dark colours" };
 
-    private readonly Button _start = new() { Text = "⏺ Start recording", Width = 170, Height = 42 };
-    private readonly Button _pause = new() { Text = "⏸ Pause", Width = 110, Height = 42, Enabled = false };
-    private readonly Button _stop = new() { Text = "⏹ Stop", Width = 110, Height = 42, Enabled = false };
-    private readonly Label _timer = new() { Text = "00:00:00", Font = new Font("Consolas", 20, FontStyle.Bold), AutoSize = true };
-    private readonly Label _status = new() { Text = "Ready.", AutoSize = true, MaximumSize = new Size(700, 0) };
-    private readonly Label _encoderLabel = new() { Text = "Encoder: detecting...", AutoSize = true };
+    private readonly FlatButton _start = new() { Text = "Start recording", Icon = "rec", Look = ButtonLook.Record };
+    private readonly FlatButton _pause = new() { Text = "Pause", Icon = "pause", Enabled = false };
+    private readonly FlatButton _stop = new() { Text = "Stop", Icon = "stop", Look = ButtonLook.Record, Enabled = false };
+    private readonly Label _timer = new() { Text = "00:00:00", AutoSize = true };
+    private readonly Label _status = new() { Text = "Ready.", AutoSize = false, UseMnemonic = false };
+    private readonly Label _summary = new() { AutoSize = false, UseMnemonic = false, AutoEllipsis = true };
+    private readonly Label _encoderLabel = Plain("Video encoder: looking...");
 
-    private readonly ListBox _history = new() { Width = 700, Height = 110 };
-    private readonly Button _openFolder = new() { Text = "📂 Open recordings folder", Width = 190 };
-    private readonly Button _report = new() { Text = "📄 Last recording report", Width = 190 };
-    private readonly Button _pointer = new() { Text = "🖱 Pointer look...", Width = 150 };
+    private readonly VideoList _history = new();
+    private readonly Label _noVideos = Plain("Nothing recorded yet. Your videos appear here after the first recording.");
+    private readonly FlatButton _openFolder = new() { Text = "Open folder", Icon = "folder" };
+    private readonly FlatButton _editOther = new() { Text = "Edit another video...", Icon = "edit" };
+    private readonly FlatButton _report = new() { Text = "Last recording report", Icon = "report" };
+    private readonly FlatButton _pointer = new() { Text = "Pointer look...", Icon = "mouse" };
     private PointerLook _pointerLook = PointerLook.Windows;
-    private readonly Button _editVideo = new() { Text = "✂ Edit video", Width = 120 };
+    private readonly FlatButton _editVideo = new() { Text = "Video editor", Icon = "edit", Look = ButtonLook.Editor };
+
+    private static Label Plain(string text = "") => new() { Text = text, AutoSize = false, UseMnemonic = false };
 
     // --------------------------------------------------------------- state
     private readonly List<Screen> _screens = new();
@@ -113,7 +110,7 @@ public sealed class MainForm : Form
     private NotePanel? _note;
     private bool _showCamera = true; // live webcam picture on the screen while recording
 
-    /// <summary>Version from ApnaRecorder.csproj, e.g. 0.7.7.</summary>
+    /// <summary>Version from ApnaRecorder.csproj, e.g. 0.8.0.</summary>
     public static readonly string Version = Application.ProductVersion.Split('+')[0];
     private DateTime _lastZoomRecenterUtc = DateTime.MinValue;
     private readonly System.Windows.Forms.Timer _deviceTimer = new() { Interval = 1200 }; // waits until Windows has finished connecting a device
@@ -124,43 +121,20 @@ public sealed class MainForm : Form
     public MainForm()
     {
         Text = $"ApnaRecorder {Version} - free HD screen recorder";
-        ClientSize = new Size(760, 1264);
-        MinimumSize = new Size(720, 560);
-        AutoScroll = true;
-        // Small laptop screens: use the height that is there and scroll the rest.
+        ClientSize = new Size(this.Dpi(1180), this.Dpi(830));
+        MinimumSize = new Size(this.Dpi(620), this.Dpi(480));
+        // Small laptop screens: use the height that is there, the pages scroll.
         var desk = Screen.PrimaryScreen!.WorkingArea;
-        if (Height > desk.Height) Size = new Size(Math.Min(Width + SystemInformation.VerticalScrollBarWidth, desk.Width), desk.Height);
+        Size = new Size(Math.Min(Width, desk.Width), Math.Min(Height, desk.Height));
         StartPosition = FormStartPosition.CenterScreen;
-        BackColor = Color.FromArgb(245, 246, 248);
         Font = new Font("Segoe UI", 10);
         Icon = MakeAppIcon();
-        _start.BackColor = Color.FromArgb(20, 140, 70);
-        _start.ForeColor = Color.White;
-        _start.FlatStyle = FlatStyle.Flat;
-        _start.Font = new Font("Segoe UI", 11, FontStyle.Bold);
-        _stop.BackColor = Color.FromArgb(190, 35, 35);
-        _stop.ForeColor = Color.White;
-        _stop.FlatStyle = FlatStyle.Flat;
-        _stop.Font = new Font("Segoe UI", 11, FontStyle.Bold);
-        foreach (var b in new[] { _pause, _zoom })
-        {
-            b.FlatStyle = FlatStyle.Flat;
-            b.BackColor = Color.White;
-            b.Font = new Font("Segoe UI", 10, FontStyle.Bold);
-        }
-        foreach (var b in new Button[] { _refreshWindows, _selectRegion, _browse, _testMic,
-                     _testSpeaker, _testWebcam, _webcamColour, _webcamBorderColour, _zoomPreview, _pointer, _openFolder, _editVideo, _report, _detect, _checkPc, _shot, _shotOpen })
-        {
-            b.FlatStyle = FlatStyle.Flat;
-            b.BackColor = Color.White;
-            b.Height = 32;
-            b.FlatAppearance.BorderColor = Color.FromArgb(200, 203, 210);
-        }
         SetupTrayIcon();
 
         BuildLayout();
         LoadChoices();
         LoadSettings();
+        UseColours();
         WebcamLookChanged();
         WebcamOutlineChanged();
         RefreshHistory();
@@ -180,7 +154,12 @@ public sealed class MainForm : Form
             if (File.Exists(RecorderEngine.ReportPath)) Process.Start(new ProcessStartInfo(RecorderEngine.ReportPath) { UseShellExecute = true });
             else _status.Text = "No recording was made yet.";
         };
-        _editVideo.Click += (_, _) => OpenEditor();
+        _editVideo.Click += (_, _) => OpenEditor(Array.Empty<string>());
+        _editOther.Click += (_, _) => EditOtherVideo();
+        _history.PlayClicked += OpenSelectedRecording;
+        _history.EditClicked += () => { if (SelectedRecording is { } file) OpenEditor(new[] { file }); };
+        _dark.CheckedChanged += (_, _) => { Ui.UseDark(_dark.Checked); UseColours(); };
+        _checkPcToo.Click += async (_, _) => await CheckMyPcAsync();
         _shot.Click += async (_, _) => await TakeScreenshotAsync();
         _shotOpen.Click += (_, _) =>
         {
@@ -247,158 +226,6 @@ public sealed class MainForm : Form
             _prepareTimer.Start();
             await PrepareAsync();
         };
-    }
-
-    // ---------------------------------------------------------------- layout
-
-    private void BuildLayout()
-    {
-        // Professional dark header bar with logo dot + title.
-        var header = new Panel
-        {
-            Dock = DockStyle.Top, Height = 54,
-            BackColor = Color.FromArgb(24, 24, 28)
-        };
-        var headerTitle = new Label
-        {
-            Text = "●  ApnaRecorder " + Version,
-            Font = new Font("Segoe UI", 16, FontStyle.Bold),
-            ForeColor = Color.White, AutoSize = true, Location = new Point(14, 6)
-        };
-        var headerSub = new Label
-        {
-            Text = "Free HD screen recorder  ·  no ads  ·  no tracking  ·  no licence key",
-            Font = new Font("Segoe UI", 9),
-            ForeColor = Color.FromArgb(180, 184, 195), AutoSize = true, Location = new Point(18, 34)
-        };
-        header.Controls.AddRange(new Control[] { headerTitle, headerSub });
-        Controls.Add(header);
-
-        int y = 68;
-        Label Heading(string text)
-        {
-            var label = new Label
-            {
-                Text = text,
-                Font = new Font("Segoe UI", 11, FontStyle.Bold),
-                ForeColor = Color.FromArgb(24, 24, 28),
-                AutoSize = true, Location = new Point(16, y)
-            };
-            Controls.Add(label);
-            y += 24;
-            return label;
-        }
-        void Row(params Control[] controls)
-        {
-            int x = 16;
-            foreach (var c in controls)
-            {
-                c.Location = new Point(x, y);
-                Controls.Add(c);
-                x += c.Width + 10;
-            }
-            y += 42;
-        }
-
-        Heading("🖥  What to record");
-        _sourceKind.Items.AddRange(new object[] { "One monitor", "All monitors", "Custom area", "One window" });
-        _sourceKind.SelectedIndex = 0;
-        Row(_sourceKind, _monitor, _selectRegion);
-        Row(_window, _refreshWindows);
-        _regionLabel.Location = new Point(16, y);
-        Controls.Add(_regionLabel);
-        y += 26;
-
-        Heading("🎚  Quality");
-        _quality.Items.AddRange(new object[] { "High (sharp, bigger file)", "Balanced (recommended)", "Small file" });
-        _quality.SelectedIndex = 1;
-        _fps.Items.AddRange(new object[] { "15", "24", "30", "60" });
-        _fps.SelectedIndex = 2;
-        _resolution.Items.AddRange(new object[] { "Native resolution", "Up to Full HD 1080p", "Up to HD 720p", "Up to 480p" });
-        _resolution.SelectedIndex = 0;
-        Row(_quality, _fps, _resolution);
-        _slowPc.Location = new Point(16, y - 17); // in the gap below the row, empty on most PCs
-        Controls.Add(_slowPc);
-        _zoomFactor.Items.AddRange(new object[] { "Zoom 1.5x", "Zoom 2x", "Zoom 3x" });
-        _zoomFactor.SelectedIndex = 0; // gentle 1.5x default
-        Row(_cursor, _highlight, _pointer);
-        Row(_zoomFactor, _zoomFollow, _zoomPreview);
-
-        Heading("🎙  Audio");
-        Row(_micOn, _micDevice, _micVolume);
-        Row(_systemOn, _systemDevice, _systemVolume);
-        Row(_testMic, _testSpeaker, _detect, _checkPc, _clearVoice);
-
-        Heading("📷  Webcam");
-        _webcamDevice.Items.Add("(Detecting webcam...)");
-        _webcamDevice.SelectedIndex = 0;
-        _webcamSize.Items.AddRange(new object[] { "Small picture", "Medium picture" });
-        _webcamSize.SelectedIndex = 0;
-        _webcamBackground.Items.AddRange(new object[] { "Background: as it is", "Background: blur", "Background: one colour" });
-        _webcamBackground.SelectedIndex = 0;
-        Row(_webcamOn, _webcamDevice, _testWebcam);
-        _countdown.Items.AddRange(new object[] { "No countdown", "Countdown 3 seconds", "Countdown 5 seconds", "Countdown 10 seconds" }); // same order as CountdownSeconds
-        _countdown.SelectedIndex = 1;
-        _webcamShape.Items.AddRange(new object[] { "Shape: wide box", "Shape: rounded box", "Shape: circle", "Shape: oval", "Shape: square" }); // same order as OverlayMask
-        _webcamShape.SelectedIndex = 0;
-        _webcamBorder.Items.AddRange(new object[] { "No border", "Thin border", "Thick border" });
-        _webcamBorder.SelectedIndex = 0;
-        Row(_webcamSize, _webcamBackground, _webcamColour);
-        Row(_webcamShape, _webcamBorder, _webcamBorderColour);
-        Row(_countdown, _minimizeOnStart);
-
-        Heading("📸  Screenshot (PNG)");
-        _shotKind.Items.AddRange(new object[] { "Full screen", "Area", "Window" }); // same order as ShotKind
-        _shotKind.SelectedIndex = 0;
-        _shotDelay.Items.AddRange(new object[] { "No delay", "After 3 seconds", "After 5 seconds", "After 10 seconds" }); // same order as ShotSeconds
-        _shotDelay.SelectedIndex = 0;
-        Row(_shot, _shotKind, _shotDelay, _shotCopy, _shotOpen);
-
-        Heading("👁  Side panel, drawing tools, live webcam window, countdown");
-        Row(_panelsInShot, _panelsInVideo);
-        y -= 16;
-        _panelsText.Location = new Point(16, y);
-        Controls.Add(_panelsText);
-        y += 42;
-
-        Heading("💾  Save to");
-        Row(_outputFolder, _browse);
-
-        y += 6;
-        _timer.Location = new Point(16, y);
-        Controls.Add(_timer);
-        _start.Location = new Point(210, y);
-        _pause.Location = new Point(390, y);
-        _zoom.Location = new Point(510, y);
-        _stop.Location = new Point(630, y);
-        Controls.AddRange(new Control[] { _start, _pause, _zoom, _stop });
-        y += 52;
-
-        _encoderLabel.Location = new Point(16, y);
-        Controls.Add(_encoderLabel);
-        y += 22;
-        _status.Location = new Point(16, y);
-        Controls.Add(_status);
-        y += 34;
-
-        Heading("🎬  Recent recordings (double-click to play)");
-        _history.Location = new Point(16, y);
-        Controls.Add(_history);
-        y += 118;
-        _openFolder.Location = new Point(16, y);
-        Controls.Add(_openFolder);
-        _editVideo.Location = new Point(216, y);
-        Controls.Add(_editVideo);
-
-        var hotkeys = new Label
-        {
-            Text = "Hotkeys: Ctrl+Shift+ R start · P pause · S stop · Z zoom · D draw · X screenshot",
-            AutoSize = true, Font = new Font("Segoe UI", 9),
-            Location = new Point(16, y + 40)
-        };
-        Controls.Add(hotkeys);
-        _report.Location = new Point(346, y);
-        Controls.Add(_report);
     }
 
     private void LoadChoices()
@@ -502,9 +329,14 @@ public sealed class MainForm : Form
 
     private void UpdateSourceControls()
     {
-        _monitor.Visible = _sourceKind.SelectedIndex == 0;
-        _window.Visible = _refreshWindows.Visible = _sourceKind.SelectedIndex == 3;
-        _selectRegion.Visible = _regionLabel.Visible = _sourceKind.SelectedIndex == 2;
+        int kind = _sourceKind.SelectedIndex;
+        _sourceCard.Show(_monitor, kind == 0);
+        _sourceCard.Show(_window, kind == 3);
+        _sourceCard.Show(_refreshWindows, kind == 3);
+        _sourceCard.Show(_selectRegion, kind == 2);
+        _sourceCard.Show(_regionLabel, kind is 1 or 2);
+        _regionLabel.Text = kind == 1 ? "All monitors side by side in one video." : _region is { } area ? $"Area: {area.Width} x {area.Height} at {area.X},{area.Y}" : "No area selected";
+        _pages[0].Arrange();
     }
 
     private void PickRegion()
@@ -518,7 +350,7 @@ public sealed class MainForm : Form
             if (form.ShowDialog() == DialogResult.OK && form.SelectedArea is { } area)
             {
                 _region = area;
-                _regionLabel.Text = $"Area: {area.Width} x {area.Height} at {area.X},{area.Y}";
+                UpdateSourceControls();
             }
         }
         finally { Show(); Activate(); }
@@ -538,7 +370,7 @@ public sealed class MainForm : Form
         _ffmpegPath = Ffmpeg.Locate();
         if (_ffmpegPath == null)
         {
-            _encoderLabel.Text = "Encoder: FFmpeg not found!";
+            _encoderLabel.Text = "Video encoder: FFmpeg not found!";
             _status.Text = "FFmpeg is missing. Run scripts\\fetch-ffmpeg.ps1 once, " +
                            "or put the ffmpeg folder next to ApnaRecorder.exe.";
             _start.Enabled = false;
@@ -558,13 +390,13 @@ public sealed class MainForm : Form
         }
         catch (Exception ex)
         {
-            _encoderLabel.Text = IsBlockedByWindows(ex) ? "Encoder: blocked by Windows" : "Encoder: not found";
+            _encoderLabel.Text = IsBlockedByWindows(ex) ? "Video encoder: blocked by Windows" : "Video encoder: not found";
             _status.Text = IsBlockedByWindows(ex) ? "Windows (Smart App Control) does not allow ffmpeg.exe here. Press Start to read more." : ex.Message;
             return;
         }
         _encoderLabel.Text = _encoder == null
-            ? "Encoder: none worked on this PC"
-            : $"Encoder: {Ffmpeg.FriendlyEncoderName(_encoder)} (auto-detected)";
+            ? "Video encoder: none worked on this PC"
+            : $"Video encoder: {Ffmpeg.FriendlyEncoderName(_encoder)} (auto-detected)";
         await DetectWebcamsAsync();
     }
 
@@ -709,6 +541,10 @@ public sealed class MainForm : Form
             {
                 try { BeginInvoke(() => { if (_engine == engine) ShowNote(text, important ? 15000 : 10000); }); } catch (InvalidOperationException) { /* closing */ }
             };
+            engine.GaveUp += text =>
+            {
+                try { BeginInvoke(async () => { if (_engine == engine) await StopAfterFailureAsync(engine, text); }); } catch (InvalidOperationException) { /* closing */ }
+            };
             _starting = _stop.Enabled = true; // Stop cancels
             await engine.StartAsync(settings, (tests, camera) => CountDownAsync(settings, engine, tests, camera));
             if (_cancelStart) throw new OperationCanceledException(); // Stop was pressed while the first picture was awaited
@@ -718,21 +554,21 @@ public sealed class MainForm : Form
 
             if (settings.HighlightClicks)
             {
-                _clicks = new ClickHighlighter();
-                _clicks.Start();
+                // Only an extra: the panel with Stop has to come in any case.
+                try { _clicks = new ClickHighlighter(); _clicks.Start(); } catch (Exception ex) { Diary.Add("The clicks cannot be shown: " + ex.Message); }
             }
 
             _pause.Enabled = true;
-            _pause.Text = "⏸ Pause";
+            ShowPaused(false);
             _zoom.Enabled = true;
-            _zoom.Text = "🔍 Zoom in";
+            ShowZoomed(false);
             _stop.Enabled = true;
             var (videoW, videoH) = CaptureCommand.TargetSize(settings);
             int kbps = Ffmpeg.BitrateKbps(videoW, videoH, settings.Fps, settings.Quality);
             _status.Text = $"Recording {videoW}x{videoH}, {settings.Fps} fps, ~{kbps / 1000.0:0.0} Mbps - {_engine.CaptureMethodName}. " +
                            (_engine.Warning ?? "Ctrl+Shift+P pause, Ctrl+Shift+Z zoom, Ctrl+Shift+S stop.");
-            _uiTimer.Start();
             ShowOverlayBar(settings);
+            _uiTimer.Start();
             if (_tray != null)
             {
                 _tray.Text = "ApnaRecorder - recording";
@@ -831,7 +667,10 @@ public sealed class MainForm : Form
         var (w, h) = CaptureCommand.TargetSize(s);
         string text = fits < settings.Fps || s.MaxHeight != settings.MaxHeight
             ? $"Set for this PC: records {w} x {h}, {fits} fps, so the picture does not stop. \"Check my PC\" measures again." : "";
-        if (_slowPc.Text != text) _slowPc.Text = text;
+        if (_slowPc.Text == text) return;
+        _slowPc.Text = text;
+        _sourceCard.Show(_slowPc, text.Length > 0);
+        _pages[0].Arrange();
     }
 
     private void ScreensChanged()
@@ -872,20 +711,31 @@ public sealed class MainForm : Form
             if (_engine.IsPaused)
             {
                 _engine.Resume();
-                _pause.Text = "⏸ Pause";
+                ShowPaused(false);
                 _status.Text = "Recording...";
             }
             else
             {
                 _pause.Enabled = false;
                 await _engine.PauseAsync();
-                _pause.Text = "▶ Resume";
+                ShowPaused(true);
                 _pause.Enabled = true;
                 _status.Text = "Paused. The paused time will not be in the video.";
             }
         }
         catch (Exception ex) { Notify(ex.Message); }
         finally { _pauseBusy = false; }
+    }
+
+    /// <summary>The picture could not be started again: save what is there and say it. Never a timer that runs without a picture.</summary>
+    private async Task StopAfterFailureAsync(RecorderEngine engine, string text)
+    {
+        while (_busy && _engine == engine) await Task.Delay(100);
+        if (_engine != engine || !engine.IsRecording) return;
+        await StopRecordingAsync();
+        string saved = _status.Text;
+        ShowNote(text, 20000);
+        _status.Text = text + "\n" + saved;
     }
 
     private async Task StopRecordingAsync()
@@ -907,6 +757,7 @@ public sealed class MainForm : Form
             });
             _busy = false; // late progress messages must not replace the result
             _timer.Text = "00:00:00";
+            _timer.ForeColor = Ui.Ink;
             _status.Text = $"Saved in {_engine.SavingTime.TotalSeconds:0.0} s: {finalPath}\n{_engine.Smoothness}" + (_engine.Warning == null ? "" : "\n" + _engine.Warning);
             RefreshHistory();
         }
@@ -928,9 +779,9 @@ public sealed class MainForm : Form
             if (_screensChanged) ScreensChanged();
             _stop.Enabled = false;
             _pause.Enabled = false;
-            _pause.Text = "⏸ Pause";
+            ShowPaused(false);
             _zoom.Enabled = false;
-            _zoom.Text = "🔍 Zoom in";
+            ShowZoomed(false);
         }
     }
 
@@ -1025,7 +876,7 @@ public sealed class MainForm : Form
         try
         {
             _engine.ToggleZoom(Cursor.Position);
-            _zoom.Text = _engine.IsZoomed ? "🔍 Zoom out" : "🔍 Zoom in";
+            ShowZoomed(_engine.IsZoomed);
             _bar?.SetZoom(_engine.IsZoomed);
             _status.Text = _engine.IsZoomed
                 ? "Zoomed in on the mouse area (you will see it in the saved video). Ctrl+Shift+Z = zoom out."
@@ -1081,10 +932,11 @@ public sealed class MainForm : Form
         if (_engine == null) return;
         var t = _engine.Elapsed;
         _timer.Text = $"{(int)t.TotalHours:00}:{t.Minutes:00}:{t.Seconds:00}";
-        _timer.ForeColor = _engine.IsPaused ? Color.Gray : Color.Red;
+        _timer.ForeColor = _engine.IsPaused || _engine.PictureStopped ? Ui.Soft : Ui.Dark ? Color.FromArgb(0xFF, 0x6B, 0x6E) : Ui.Record;
         if (!_pauseBusy) _bar?.SetTimer(t, _engine.IsPaused);
         ShowCameraState(_engine);
         _bar?.SetLevels(_engine.MicLevel, _engine.SystemLevel);
+        if (_engine.IsRecording && !_busy && _recorded is { } recorded && (_bar == null || _bar.IsDisposed || !_bar.Visible)) ShowOverlayBar(recorded); // it has to be there
         if (_engine.PictureStopped) _bar?.SetProblem("NO PICTURE", true);
         else _bar?.SetProblem(_engine.IsFallingBehind ? "PC SLOW" : _engine.Fps < _chosenFps ? $"{_engine.Fps} FPS" : "", false);
         if (_tray != null && _engine.IsRecording)
@@ -1124,36 +976,31 @@ public sealed class MainForm : Form
         _history.Items.Clear();
         _history.Items.AddRange(items);
         _history.EndUpdate();
+        _videosCard.Show(_history, items.Length > 0);
+        _videosCard.Show(_noVideos, items.Length == 0);
+        _pages[4].Arrange();
     }
+
+    private string? SelectedRecording => _history.SelectedItem is string item && Path.Combine(_outputFolder.Text, item.Split("   (")[0]) is var path && File.Exists(path) ? path : null;
 
     private void OpenSelectedRecording()
     {
-        if (_history.SelectedItem is not string item) return;
-        var name = item.Split("   (")[0];
-        var path = Path.Combine(_outputFolder.Text, name);
-        if (File.Exists(path))
-            Process.Start(new ProcessStartInfo(path) { UseShellExecute = true });
+        if (SelectedRecording is { } path) Process.Start(new ProcessStartInfo(path) { UseShellExecute = true });
     }
 
-    private void OpenEditor()
+    private void EditOtherVideo()
+    {
+        using var dialog = new OpenFileDialog
+        {
+            Title = "Choose a video to edit", Multiselect = true, InitialDirectory = _outputFolder.Text,
+            Filter = "Videos|*.mp4;*.mkv;*.mov;*.avi;*.webm;*.wmv;*.m4v;*.ts;*.flv|All files|*.*"
+        };
+        if (dialog.ShowDialog(this) == DialogResult.OK) OpenEditor(dialog.FileNames);
+    }
+
+    private void OpenEditor(IReadOnlyCollection<string> files)
     {
         if (_ffmpegPath == null || _encoder == null) { _status.Text = "The editor needs FFmpeg and a working encoder."; return; }
-        var files = new List<string>();
-        if (_history.SelectedItem is string item)
-        {
-            var path = Path.Combine(_outputFolder.Text, item.Split("   (")[0]);
-            if (File.Exists(path)) files.Add(path);
-        }
-        else
-        {
-            using var dialog = new OpenFileDialog
-            {
-                Title = "Choose a video to edit", Multiselect = true, InitialDirectory = _outputFolder.Text,
-                Filter = "Videos|*.mp4;*.mkv;*.mov;*.avi;*.webm;*.wmv;*.m4v;*.ts;*.flv|All files|*.*"
-            };
-            if (dialog.ShowDialog(this) != DialogResult.OK) return;
-            files.AddRange(dialog.FileNames);
-        }
         var editor = new EditorForm(_ffmpegPath, _encoder, files, _micDevice.SelectedIndex > 0 ? _mics[_micDevice.SelectedIndex - 1].Id : null);
         editor.Exported += _ => { if (!IsDisposed) RefreshHistory(); };
         editor.FormClosed += (_, _) =>
@@ -1183,6 +1030,7 @@ public sealed class MainForm : Form
     private sealed class SavedSettings
     {
         public string OutputFolder { get; set; } = "";
+        public bool Dark { get; set; }
         public int QualityIndex { get; set; } = 1;
         public int FpsIndex { get; set; } = 2;
         public int ResolutionIndex { get; set; }
@@ -1190,6 +1038,8 @@ public sealed class MainForm : Form
         public bool Highlight { get; set; } = true;
         public int ZoomIndex { get; set; }
         public bool Mic { get; set; } = true;
+        public int MicVolume { get; set; } = 100;
+        public int SystemVolume { get; set; } = 100;
         public bool SystemAudio { get; set; } = true;
         public bool ClearVoice { get; set; } = true;
         public bool Webcam { get; set; }
@@ -1229,6 +1079,9 @@ public sealed class MainForm : Form
             var saved = new SavedSettings
             {
                 OutputFolder = _outputFolder.Text.Trim(),
+                Dark = _dark.Checked,
+                MicVolume = _micVolume.Value,
+                SystemVolume = _systemVolume.Value,
                 QualityIndex = _quality.SelectedIndex,
                 FpsIndex = _fps.SelectedIndex,
                 ResolutionIndex = _resolution.SelectedIndex,
@@ -1277,6 +1130,9 @@ public sealed class MainForm : Form
             var saved = JsonSerializer.Deserialize<SavedSettings>(File.ReadAllText(SettingsPath));
             if (saved == null) return;
             if (!string.IsNullOrWhiteSpace(saved.OutputFolder)) _outputFolder.Text = saved.OutputFolder;
+            _dark.Checked = saved.Dark;
+            Ui.UseDark(saved.Dark);
+            (_micVolume.Value, _systemVolume.Value) = (saved.MicVolume, saved.SystemVolume);
             _quality.SelectedIndex = Math.Clamp(saved.QualityIndex, 0, _quality.Items.Count - 1);
             _fps.SelectedIndex = Math.Clamp(saved.FpsIndex, 0, _fps.Items.Count - 1);
             _resolution.SelectedIndex = Math.Clamp(saved.ResolutionIndex, 0, _resolution.Items.Count - 1);
@@ -1429,9 +1285,9 @@ public sealed class MainForm : Form
 
     private void WebcamOutlineChanged()
     {
-        _webcamBorderColour.Enabled = _webcamBorder.SelectedIndex > 0;
-        _webcamBorderColour.BackColor = _webcamBorderColour.Enabled ? _borderColour : Color.White;
-        _webcamBorderColour.ForeColor = _webcamBorderColour.Enabled && _borderColour.GetBrightness() < 0.6f ? Color.White : Color.Black;
+        _webcamCard.Show(_webcamBorderColour, _webcamBorder.SelectedIndex > 0);
+        _webcamBorderColour.Sample = _borderColour;
+        ShowSketch();
         if (_engine is { IsRecording: true }) _status.Text = "The webcam shape changes with the next recording.";
         else if (_cameraPreview != null) TestWebcam(); // opens again in the new shape
     }
@@ -1439,9 +1295,9 @@ public sealed class MainForm : Form
     /// <summary>Also works while the camera is running, in the test window and in the recording.</summary>
     private void WebcamLookChanged()
     {
-        _webcamColour.Enabled = _webcamBackground.SelectedIndex == (int)CameraBackground.Colour;
-        _webcamColour.BackColor = _webcamColour.Enabled ? _colour : Color.White;
-        _webcamColour.ForeColor = _webcamColour.Enabled && _colour.GetBrightness() < 0.6f ? Color.White : Color.Black;
+        _webcamCard.Show(_webcamColour, _webcamBackground.SelectedIndex == (int)CameraBackground.Colour);
+        _webcamColour.Sample = _colour;
+        ShowSketch();
         _cameraPreview?.SetLook(WebcamLook);
         _engine?.SetCameraLook(WebcamLook);
     }
@@ -1503,7 +1359,7 @@ public sealed class MainForm : Form
     private async Task CheckMyPcAsync()
     {
         if (_engine != null || _busy) { _status.Text = "Stop the recording first, then check the PC."; return; }
-        _checkPc.Enabled = false;
+        _checkPc.Enabled = _checkPcToo.Enabled = false;
         _preparing?.Cancel(); // the check needs the PC for itself
         _status.Text = "Checking this PC...";
         try
@@ -1524,7 +1380,7 @@ public sealed class MainForm : Form
             SaveSettings();
         }
         catch (Exception ex) { _status.Text = "PC check failed: " + ex.Message; }
-        finally { _checkPc.Enabled = true; }
+        finally { _checkPc.Enabled = _checkPcToo.Enabled = true; }
     }
 
     private async Task TestMicrophoneAsync()
@@ -1681,6 +1537,7 @@ public sealed class MainForm : Form
     protected override void OnHandleCreated(EventArgs e)
     {
         base.OnHandleCreated(e);
+        Ui.TitleBar(this, Ui.Dark);
         RegisterHotKey(Handle, HotkeyStart, ModControl | ModShift, (uint)Keys.R);
         RegisterHotKey(Handle, HotkeyPause, ModControl | ModShift, (uint)Keys.P);
         RegisterHotKey(Handle, HotkeyStop, ModControl | ModShift, (uint)Keys.S);
