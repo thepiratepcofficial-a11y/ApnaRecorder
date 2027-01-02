@@ -1,3 +1,5 @@
+using System.Diagnostics;
+
 namespace ApnaRecorder;
 
 /// <summary>How the main window looks: a menu on the left, one page per subject, and the bar with Start below all of them.</summary>
@@ -46,8 +48,8 @@ public sealed partial class MainForm
         var before = new CardPanel("Before it starts").Row(Named("Countdown", _countdown)).Row(_minimizeOnStart);
         _pages[0].Add(sources).Add(_sourceCard).Add(mouse, before);
 
-        var mic = new CardPanel("Microphone").Row(_micOn).Row(_micDevice).Row(Named("Loudness", _micVolume)).Row(_clearVoice).Row(_testMic);
-        var speakers = new CardPanel("PC sound").Row(_systemOn).Row(_systemDevice).Row(Named("Loudness", _systemVolume)).Row(_testSpeaker);
+        var mic = new CardPanel("Microphone").Row(_micOn).Row(_micDevice).Row(Named("Loudness", _micVolume)).Row(Named("What the microphone hears now", _micLevel)).Row(_micHint).Row(_clearVoice).Row(_testMic);
+        var speakers = new CardPanel("PC sound").Row(_systemOn).Row(_systemDevice).Row(Named("Loudness", _systemVolume)).Row(Named("What the PC plays now", _pcLevel)).Row(_testSpeaker);
         var find = new CardPanel("Is something missing?").Row(Named("", Plain("Connect the microphone or webcam, then look again. Most are found by themselves.")), Named("", _detect, 0));
         _pages[1].Add(mic, speakers).Add(find);
 
@@ -106,6 +108,12 @@ public sealed partial class MainForm
         Controls.Add(_content);
         Controls.Add(_bottom);
         Controls.Add(_side);
+        Controls.Add(_saving);
+        _saving.PlayClicked += () => { try { Process.Start(new ProcessStartInfo(_saving.File) { UseShellExecute = true }); } catch (Exception ex) { _status.Text = "The video cannot be played: " + ex.Message; } };
+        _saving.EditClicked += () => OpenEditor(new[] { _saving.File });
+
+        _levelTimer.Tick += (_, _) => ShowLevels();
+        _levelTimer.Start();
 
         _tips.SetToolTip(_highlight, "A ring around the pointer at every click: left red, right blue");
         _tips.SetToolTip(_zoomFactor, "Ctrl+Shift+Z or the panel zooms in on the mouse while recording");
@@ -119,6 +127,7 @@ public sealed partial class MainForm
 
     private void OpenPage(int page)
     {
+        if (!_busy) _saving.Visible = false;
         for (int i = 0; i < _pages.Length; i++) _menu[i].Chosen = i == page;
         _pages[page].Visible = true;
         for (int i = 0; i < _pages.Length; i++) if (i != page) _pages[i].Visible = false;
@@ -152,17 +161,21 @@ public sealed partial class MainForm
         int bar = this.Dpi(84);
         if (_bottom.Height != bar) _bottom.Height = bar;
         int room = ClientSize.Width - width, right = room - this.Dpi(20), top = (bar - this.Dpi(48)) / 2;
-        int start = this.Dpi(room < this.Dpi(700) ? 170 : 200);
+        // As wide as the text needs, whatever the scaling; without enough room only the two small buttons lose theirs.
+        int start = Math.Max(Math.Max(_start.Wanted(), _stop.Wanted()), this.Dpi(room < this.Dpi(700) ? 150 : 200));
         foreach (var b in new[] { _start, _stop }) b.SetBounds(right - start, top, start, this.Dpi(48));
         right -= start + this.Dpi(10);
-        bool icons = room < this.Dpi(900);
+        int pair = 0;
+        foreach (var b in new[] { _zoom, _pause }) { b.Short = false; pair = Math.Max(pair, b.Wanted() + this.Dpi(10)); }
+        bool icons = right - 2 * (pair + this.Dpi(10)) - _timer.PreferredWidth < this.Dpi(300);
         foreach (var b in new[] { _zoom, _pause })
         {
             b.Short = icons;
-            int w = this.Dpi(icons ? 48 : 112);
+            int w = icons ? this.Dpi(48) : pair;
             b.SetBounds(right - w, top, w, this.Dpi(48));
             right -= w + this.Dpi(10);
         }
+        _saving.SetBounds(width, 0, room, ClientSize.Height - (_busy ? 0 : bar)); // afterwards the next recording can begin at once
         _timer.Location = new Point(this.Dpi(20), (bar - _timer.Height) / 2);
         int x = _timer.Right + this.Dpi(16), text = Math.Max(0, right - x);
         _summary.SetBounds(x, this.Dpi(12), text, this.Dpi(20));
@@ -194,8 +207,7 @@ public sealed partial class MainForm
         foreach (var page in _pages)
         {
             page.BackColor = Ui.Back;
-            Ui.ScrollBars(page, Ui.Dark);
-            foreach (var card in page.Controls.OfType<CardPanel>())
+            foreach (var card in page.Cards)
             {
                 card.BackColor = card.Plain ? Ui.Back : Ui.Card;
                 foreach (Control c in card.Controls)
@@ -208,6 +220,46 @@ public sealed partial class MainForm
         }
         if (IsHandleCreated) Ui.TitleBar(this, Ui.Dark);
         Invalidate(true);
+    }
+
+    // ---------------------------------------------------------------- level bars
+
+    private readonly LevelBar _micLevel = new(), _pcLevel = new();
+    private readonly Label _micHint = Plain("Speak: the bar has to move.");
+    private readonly System.Windows.Forms.Timer _levelTimer = new() { Interval = 50 };
+    private SoundLevels? _levels;
+    private (string?, string?) _listensTo;
+    private long _heardAt;
+
+    /// <summary>The bars move as long as the page can be seen. While recording the recording itself knows the levels.</summary>
+    private void ShowLevels()
+    {
+        bool seen = _pages[1].Visible && Visible && WindowState != FormWindowState.Minimized && !_saving.Visible;
+        bool listen = seen && !_busy && !_starting && _engine == null;
+        var mic = _micOn is { Checked: true, Enabled: true } ? _mics.ElementAtOrDefault(Math.Max(0, _micDevice.SelectedIndex - 1)) : null;
+        var speaker = _systemOn is { Checked: true, Enabled: true } ? _speakers.ElementAtOrDefault(Math.Max(0, _systemDevice.SelectedIndex - 1)) : null;
+        // "Default" is whatever Windows uses, so no name is given.
+        if (mic != null && _micDevice.SelectedIndex <= 0) mic = new AudioDeviceInfo("", "");
+        if (speaker != null && _systemDevice.SelectedIndex <= 0) speaker = new AudioDeviceInfo("", "");
+        if (_levels != null && (!listen || _listensTo != (mic?.Id, speaker?.Id))) { _levels.Dispose(); _levels = null; }
+        if (listen && _levels == null)
+        {
+            _levels = new SoundLevels(mic, speaker);
+            _listensTo = (mic?.Id, speaker?.Id);
+            _heardAt = Environment.TickCount64;
+        }
+        if (!seen) return;
+        var engine = _engine;
+        float voice = (engine?.MicLevel ?? _levels?.TakeMic() ?? 0) * _micVolume.Value / 100f, pc = (engine?.SystemLevel ?? _levels?.TakePc() ?? 0) * _systemVolume.Value / 100f;
+        _micLevel.Show(voice);
+        _pcLevel.Show(pc);
+        long now = Environment.TickCount64;
+        if (voice > 0.01) _heardAt = now;
+        string hint = mic == null ? "The microphone is off." : _levels is { Problem.Length: > 0 } broken ? "The microphone does not answer: " + broken.Problem
+            : now - _heardAt > 8000 ? "Nothing is heard. Is the microphone muted, or is it another one?" : voice >= 0.9 ? "Very loud. Pull the loudness down a little." : now - _heardAt < 1500 ? "Your voice arrives." : "Speak: the bar has to move.";
+        if (hint == _micHint.Text) return;
+        _micHint.Text = hint;
+        _pages[1].Arrange();
     }
 
     private void ShowSketch()
