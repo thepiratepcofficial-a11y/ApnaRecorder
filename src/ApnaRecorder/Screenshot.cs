@@ -26,11 +26,10 @@ public static class Screenshot
         void Copy() => g.CopyFromScreen(area.Location, Point.Empty, area.Size);
         if (!panels) { FloatingPanel.WhileHidden(Copy); return picture; }
         Copy();
-        if (FloatingPanel.InVideo) return picture; // then Windows shows them in every picture
-        // Windows leaves them out of every picture of the screen. The side panel is in front of the webcam picture.
-        foreach (var panel in Application.OpenForms.OfType<FloatingPanel>().Where(p => p.Visible && p is not NotePanel && p.Bounds.IntersectsWith(area)).OrderBy(p => p is CameraWindow ? 0 : 1).ToList())
+        // Windows leaves them out of every picture of the screen, except those the user wants in the video. The side panel is in front of the webcam picture.
+        foreach (var panel in Application.OpenForms.OfType<FloatingPanel>().Where(p => p.Visible && p is not NotePanel && (p is CameraWindow || !FloatingPanel.InVideo) && p.Bounds.IntersectsWith(area)).OrderBy(p => p is CameraWindow ? 0 : 1).ToList())
             panel.PaintInto(g, new Point(panel.Left - area.Left, panel.Top - area.Top));
-        if (Countdown.Current is { } count) count.PaintInto(g, new Point(count.Left - area.Left, count.Top - area.Top));
+        if (!FloatingPanel.InVideo && Countdown.Current is { } count) count.PaintInto(g, new Point(count.Left - area.Left, count.Top - area.Top));
         return picture;
     }
 
