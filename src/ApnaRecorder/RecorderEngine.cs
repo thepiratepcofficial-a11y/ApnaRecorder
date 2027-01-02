@@ -33,6 +33,9 @@ public sealed class RecorderEngine : IDisposable
         public CameraPipe? Camera;
         public TimeSpan Duration;
 
+        /// <summary>Where the webcam is in this part, from which second on. More than one when the user moved it.</summary>
+        public readonly List<(double At, Rectangle Box)> Boxes = new();
+
         public required int Fps;
         public required CaptureMethod Method;
         public Process? Process;
@@ -109,7 +112,7 @@ public sealed class RecorderEngine : IDisposable
     public event Action? PartStarted;
 
     /// <summary>These ways to capture can hold the Windows mouse pointer in a picture that does not change.</summary>
-    public bool MayHoldOldPointer => _method != CaptureMethod.WgcCopy && _settings is { Kind: not CaptureKind.Window };
+    public bool MayHoldOldPointer => _method is not (CaptureMethod.WgcCopy or CaptureMethod.WgcConvert) && _settings is { Kind: not CaptureKind.Window };
 
     /// <summary>Changes the webcam background, also while recording.</summary>
     public void SetCameraLook(CameraLook look)
@@ -276,6 +279,7 @@ public sealed class RecorderEngine : IDisposable
         var tests = FindEncoderAndMethodAsync(settings);
         if (ready != null) await ready(tests, camera);
         await tests;
+        _wantedFps = settings.Fps;
         FitToPc(settings);
         // It should be there from the first second. But the recording never waits long for it.
         if (IsWebcamOn && !await camera)
@@ -300,9 +304,12 @@ public sealed class RecorderEngine : IDisposable
         WriteReportHead(settings);
         if (_fitNote.Length > 0) { Report("  " + _fitNote); Notice?.Invoke(_fitNote, false); }
         SaveReport(); // something is there even when the recording is never finished
-        Ffmpeg.HoldExports = _method is CaptureMethod.CpuConvert or CaptureMethod.Gdi || Environment.ProcessorCount <= 4;
+        Ffmpeg.HoldExports = _method is CaptureMethod.CpuConvert or CaptureMethod.WgcConvert or CaptureMethod.Gdi || SmallPc;
         _ = Task.Run(WatchAsync);
+        _ = Task.Run(ImproveAsync);
     }
+
+    private static bool SmallPc => PcFit.Small;
 
     private string _fitNote = "";
 
@@ -335,6 +342,7 @@ public sealed class RecorderEngine : IDisposable
             {
                 if (_stopping) throw;
                 Ffmpeg.NoteText($"start {attempt} with {CaptureCommand.FriendlyName(_method)}{(IsWebcamOn ? " and webcam" : "")} gave no picture: {Tail(ex.Message).Replace('\n', ' ')}");
+                if (s.EvenPointer && ex.Message.Contains("apnapointer", StringComparison.Ordinal)) { s.EvenPointer = false; continue; } // not tested before, when there was no time
                 if (NextWay(markBad: true)) continue;
                 if (IsWebcamOn)
                 {
@@ -358,7 +366,7 @@ public sealed class RecorderEngine : IDisposable
     private async Task<Segment> StartWorkingPartAsync()
     {
         var part = StartSegment();
-        try { await WaitForFirstFrameAsync(part, 5); return part; }
+        try { await WaitForFirstFrameAsync(part, _method == CaptureMethod.Gdi ? 20 : 5); return part; } // after GDI there is nothing else to try
         catch { Abort(part); throw; }
     }
 
@@ -368,7 +376,7 @@ public sealed class RecorderEngine : IDisposable
         var s = _settings!;
         var ways = Ffmpeg.Ways(s);
         int next = ways.IndexOf((_method, s.PlainInputs)) + 1;
-        if (markBad) Ffmpeg.MarkBad(s, _method);
+        if (markBad) Ffmpeg.MarkLate(s, _method);
         if (next <= 0 || next >= ways.Count) return false;
         (_method, s.PlainInputs) = ways[next];
         return true;
@@ -379,8 +387,70 @@ public sealed class RecorderEngine : IDisposable
         settings.Encoder ??= await Ffmpeg.ProbeEncoderAsync(_ffmpegPath)
             ?? throw new InvalidOperationException(
                 "No H.264 encoder worked on this PC. Please check that FFmpeg is the bundled LGPL build.");
-        _method = await Ffmpeg.FindCaptureMethodAsync(_ffmpegPath, settings);
+        await FindMethodAsync(settings);
     }
+
+    private const int TestSeconds = 4; // nobody waits longer for a recording to begin
+
+    /// <summary>
+    /// What is known counts. If nothing is known there are a few seconds for the tests; on a busy PC that is not enough, and then the recording begins
+    /// with GDI, which always works, and <see cref="ImproveAsync"/> finds the better way while it runs.
+    /// </summary>
+    private async Task FindMethodAsync(RecordingSettings settings)
+    {
+        using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(TestSeconds));
+        try { _method = await Ffmpeg.FindCaptureMethodAsync(_ffmpegPath, settings, ct: limit.Token); }
+        catch (OperationCanceledException)
+        {
+            (_method, settings.PlainInputs) = (CaptureMethod.Gdi, false);
+            Ffmpeg.BeginWithGdi(settings);
+            Ffmpeg.NoteText($"no answer after {TestSeconds} s, so the recording begins at once with GDI and looks for a lighter way while it runs");
+        }
+    }
+
+    private CancellationTokenSource? _improving;
+
+    /// <summary>A recording that runs with GDI goes on with a lighter way as soon as one is found. No word is lost, and the user does nothing.</summary>
+    private async Task ImproveAsync()
+    {
+        if (_improving != null || _method != CaptureMethod.Gdi || !Ffmpeg.MayBeBetter(_settings!)) return;
+        var stop = _improving = new CancellationTokenSource();
+        try
+        {
+            foreach (int wait in new[] { 5, 30, 90, 240 })
+            {
+                await Task.Delay(wait * 1000, stop.Token);
+                while (IsPaused || PictureStopped || _switch == 1) await Task.Delay(500, stop.Token);
+                if (!IsRecording || _stopping || _method != CaptureMethod.Gdi) return;
+                var wanted = _settings!.Clone();
+                wanted.Fps = _wantedFps;
+                if (await Ffmpeg.FindBetterAsync(_ffmpegPath, wanted, Report, stop.Token) is not { } better) { if (Ffmpeg.MayBeBetter(_settings)) continue; return; }
+                while (!TrySwitch()) await Task.Delay(100, stop.Token);
+                try
+                {
+                    if (!IsRecording || IsPaused || _stopping || _method != CaptureMethod.Gdi || _current is not { } part) continue;
+                    var (fps, plain) = (_settings.Fps, _settings.PlainInputs);
+                    (_method, _settings.PlainInputs, _settings.Fps) = (better.Method, better.Plain, _wantedFps);
+                    FitToPc(_settings);
+                    if (await ReplaceAsync(part, running: true))
+                    {
+                        Ffmpeg.Remember(_settings, _method, _wantedFps);
+                        IsFallingBehind = false;
+                        Report($"  at {Elapsed:mm\\:ss}: now with a lighter way, {CaptureMethodName}, {_settings.Fps} pictures per second");
+                        return;
+                    }
+                    (_method, _settings.PlainInputs, _settings.Fps) = (CaptureMethod.Gdi, plain, fps);
+                }
+                finally { EndSwitch(); SaveReport(); }
+            }
+        }
+        catch (OperationCanceledException) { /* the recording is over */ }
+        catch (Exception ex) { Report("  looking for a lighter way: " + ex.Message); }
+        finally { _improving = null; }
+    }
+
+    private void StopImproving() { try { _improving?.Cancel(); } catch (ObjectDisposedException) { /* over */ } }
+    private int _wantedFps = 30;
 
     private static async Task<bool> WaitForCameraAsync(CameraFeed camera)
     {
@@ -408,12 +478,47 @@ public sealed class RecorderEngine : IDisposable
         }
     }
 
+    // ------------------------------------------------------------ webcam place
+
+    /// <summary>The webcam goes to this place in the video, at once and without a cut. See <see cref="RecordingSettings.WebcamPlace"/>.</summary>
+    public void MoveWebcam(PointF place)
+    {
+        if (_settings == null) return;
+        _settings.WebcamPlace = place;
+        if (_current is { } part) PlaceWebcam(part);
+    }
+
+    /// <summary>
+    /// Tells the running FFmpeg where the webcam is. It reads one command in 0.2 s, so the moment is a little in the future and given in time of the video, so both numbers count
+    /// from the same picture on, also when FFmpeg is behind, and the zoom knows the place for every picture.
+    /// </summary>
+    private void PlaceWebcam(Segment part)
+    {
+        if (part.Camera == null || part.FirstFrameUtc == null || part.Process is not { } process) return;
+        lock (part.Boxes)
+        {
+            var box = CaptureCommand.WebcamBox(_settings!);
+            if (part.Boxes.Count == 0 || part.Boxes[^1].Box.Location == box.Location) return;
+            double at = Math.Max(0.1, Math.Max((DateTime.UtcNow - part.VideoStartUtc).TotalSeconds + 0.8, part.Boxes[^1].At + 0.05));
+            try
+            {
+                string when = at.ToString("0.###", CultureInfo.InvariantCulture);
+                // "C" = a command for a filter. It is read up to the end of the line.
+                process.StandardInput.Write($"Coverlay {when} x {box.X}\nCoverlay {when} y {box.Y}\n");
+                process.StandardInput.Flush();
+                part.Boxes.Add((at, box));
+            }
+            catch { /* it has just ended; the next part begins at the right place */ }
+        }
+    }
+
     private void StartCamera()
     {
         if (_camera != null) return;
         var s = _settings!;
         var camera = new CameraFeed(_ffmpegPath, s.Webcam!, CaptureCommand.WebcamBox(s).Size, s.WebcamLook, s.Fps, _cameraClosing);
         camera.Arrived += picture => CameraPicture?.Invoke(picture);
+        camera.SaveWork = SmallPc;
         camera.Happened += what => Report($"  at {Elapsed:mm\\:ss}: {what}");
         _camera = camera;
     }
@@ -541,7 +646,7 @@ public sealed class RecorderEngine : IDisposable
             // The running part goes on until the new one, with a place for the webcam, really has pictures.
             var (method, plain) = (_method, _settings.PlainInputs);
             _settings.WebcamEnabled = true;
-            _method = await Ffmpeg.FindCaptureMethodAsync(_ffmpegPath, _settings);
+            await FindMethodAsync(_settings);
             FitToPc(_settings);
             while (!await ReplaceAsync(part, running: true))
             {
@@ -554,6 +659,7 @@ public sealed class RecorderEngine : IDisposable
             }
         }
         finally { EndSwitch(); }
+        _ = Task.Run(ImproveAsync);
     }
 
     // -------------------------------------------------------------------- stop
@@ -567,6 +673,7 @@ public sealed class RecorderEngine : IDisposable
     {
         if (!IsRecording || _settings == null) throw new InvalidOperationException("Not recording.");
         _stopping = true; // a repair that is running gives up
+        StopImproving();
         while (!TrySwitch()) await Task.Delay(50);
         var saving = Stopwatch.StartNew();
         if (!IsPaused) await CloseSegmentAsync();
@@ -703,7 +810,7 @@ public sealed class RecorderEngine : IDisposable
         {
             return await ZoomRenderer.RenderAsync(_ffmpegPath, segment.VideoPath, _sessionFolder!,
                 segment.Duration.TotalSeconds, start, steps, s, segment.Method,
-                segment.Camera != null ? CaptureCommand.WebcamBox(s) : null, visible,
+                segment.Camera != null ? segment.Boxes : null, visible,
                 progress, Report);
         }
         catch (Exception ex)
@@ -735,6 +842,7 @@ public sealed class RecorderEngine : IDisposable
             segment.Camera = new CameraPipe(CaptureCommand.WebcamBox(s).Size, s.Fps, moment => _camera?.At(moment), () => segment.FirstFrameUtc);
         }
         s.WebcamPipeName = segment.Camera?.Name;
+        segment.Boxes.Add((0, CaptureCommand.WebcamBox(s)));
         var args = CaptureCommand.Build(s, _method, segment.VideoPath);
         var process = new Process { StartInfo = Ffmpeg.StartInfo(_ffmpegPath, args, redirectInput: true) };
         if (Directory.Exists(Pointers.Folder)) process.StartInfo.WorkingDirectory = Pointers.Folder; // the pointer picture is there
@@ -770,12 +878,11 @@ public sealed class RecorderEngine : IDisposable
         process.Start();
         PcFit.Jobs[process.Id] = "recording";
         SystemInterop.DisablePowerThrottling(process);
-        // A picture that is late is lost, every other program can wait a moment. The CPU paths need about one processor thread, so
-        // they go first only where enough others are left.
+        // A picture that is late is lost, every other program can wait a moment. But on a PC with 4 threads or fewer "a moment" became the whole
+        // recording: browser and network had to wait for us. There everything gets its turn, and the recording takes fewer pictures if needed.
         try
         {
-            process.PriorityClass = _method is CaptureMethod.CpuConvert or CaptureMethod.Gdi && Environment.ProcessorCount < 4
-                ? ProcessPriorityClass.Normal : ProcessPriorityClass.AboveNormal;
+            process.PriorityClass = SmallPc ? ProcessPriorityClass.Normal : ProcessPriorityClass.AboveNormal;
         }
         catch { /* keep default */ }
         process.BeginErrorReadLine();
@@ -852,6 +959,7 @@ public sealed class RecorderEngine : IDisposable
                 if (!IsRecording || IsPaused || _stopping || _switch == 1 || _current is not { Process: { } process } part) { slow = calm = 0; continue; }
                 if (part != watched) (watched, slow, calm) = (part, 0, 0);
                 if (process.HasExited) { await RestartEndedAsync(); before = Environment.TickCount64; continue; }
+                PlaceWebcam(part); // moved while the part was just being changed
                 // This loop was late itself: the whole PC stood still or was in standby. That time does not count, but everything before it does.
                 if (step > 1.5) { Interlocked.Add(ref part.MovedAt, (long)(step * 1000)); continue; }
 
@@ -1137,8 +1245,7 @@ public sealed class RecorderEngine : IDisposable
                 if (!process.HasExited)
                 {
                     // "q" asks FFmpeg to finish the MP4 cleanly (writes the index/moov atom).
-                    await process.StandardInput.WriteLineAsync("q");
-                    await process.StandardInput.FlushAsync();
+                    await Task.Run(() => { lock (segment.Boxes) { process.StandardInput.WriteLine("q"); process.StandardInput.Flush(); } });
                 }
             }
             catch { /* process may already have exited */ }
@@ -1199,6 +1306,7 @@ public sealed class RecorderEngine : IDisposable
     public void Discard()
     {
         _stopping = true;
+        StopImproving();
         var process = AbortCurrent();
         IsRecording = false;
         Ffmpeg.HoldExports = false;
@@ -1318,6 +1426,7 @@ public sealed class RecorderEngine : IDisposable
     public void Dispose()
     {
         _stopping = true;
+        StopImproving();
         Ffmpeg.HoldExports = false;
         AbortCurrent();
         StopCamera();
