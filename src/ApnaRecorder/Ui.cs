@@ -252,6 +252,7 @@ public sealed class FlatCombo : ComboBox
     protected override void OnDrawItem(DrawItemEventArgs e)
     {
         bool closed = (e.State & DrawItemState.ComboBoxEdit) != 0, over = !closed && (e.State & DrawItemState.Selected) != 0;
+        if (closed) { Invalidate(); return; } // the closed list is painted in one piece, see PaintAll
         using (var back = new SolidBrush(over ? InEditor ? EditorUi.Field : Ui.Tint : Fill)) e.Graphics.FillRectangle(back, e.Bounds);
         if (e.Index < 0) return;
         var ink = Enabled ? Ink : Ui.Mix(Ink, Fill, 0.5);
@@ -260,11 +261,33 @@ public sealed class FlatCombo : ComboBox
 
     protected override void WndProc(ref Message m)
     {
-        base.WndProc(ref m);
-        if (m.Msg != 0x000F) return; // WM_PAINT: the edge and the arrow, which Windows paints in its own colours
-        using var g = Graphics.FromHwnd(Handle);
+        // All of it at once. Before, Windows painted its own edge and arrow first and ours came on top, which flickered at every step.
+        if (m.Msg == 0x0014) { m.Result = (IntPtr)1; return; } // WM_ERASEBKGND
+        if (m.Msg != 0x000F) { base.WndProc(ref m); return; } // WM_PAINT
+        var ps = new byte[72];
+        var dc = BeginPaint(Handle, ps);
+        try
+        {
+            if (Width < 2 || Height < 2) return;
+            using var target = Graphics.FromHdc(dc);
+            using var buffer = BufferedGraphicsManager.Current.Allocate(target, ClientRectangle);
+            PaintAll(buffer.Graphics);
+            buffer.Render();
+        }
+        finally { EndPaint(Handle, ps); }
+    }
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")] private static extern IntPtr BeginPaint(IntPtr window, [System.Runtime.InteropServices.Out] byte[] info);
+    [System.Runtime.InteropServices.DllImport("user32.dll")] private static extern bool EndPaint(IntPtr window, byte[] info);
+
+    /// <summary>The closed list with the chosen entry, its edge and the arrow.</summary>
+    public void PaintAll(Graphics g)
+    {
+        using (var back = new SolidBrush(Fill)) g.FillRectangle(back, ClientRectangle);
         int arrow = this.Dpi(28);
-        using (var back = new SolidBrush(Fill)) g.FillRectangle(back, Width - arrow, 1, arrow - 1, Height - 2);
+        if (SelectedIndex >= 0)
+            TextRenderer.DrawText(g, Items[SelectedIndex]?.ToString(), Font, Rectangle.Inflate(new Rectangle(3, 3, Math.Max(1, Width - arrow - 3), Height - 6), -this.Dpi(4), 0),
+                Enabled ? Ink : Ui.Mix(Ink, Fill, 0.5), Ui.OneLine);
         using (var edge = new Pen(Line)) g.DrawRectangle(edge, 0, 0, Width - 1, Height - 1);
         g.SmoothingMode = SmoothingMode.AntiAlias;
         float x = Width - arrow / 2f - this.Dpi(2), y = Height / 2f, s = this.Dpi(4);
@@ -283,6 +306,8 @@ public sealed class FlatCombo : ComboBox
         }
     }
 
+    protected override void OnSelectedIndexChanged(EventArgs e) { base.OnSelectedIndexChanged(e); Invalidate(); }
+    protected override void OnEnabledChanged(EventArgs e) { base.OnEnabledChanged(e); Invalidate(); }
     protected override void OnHandleCreated(EventArgs e) { base.OnHandleCreated(e); Fit(); }
     protected override void OnFontChanged(EventArgs e) { base.OnFontChanged(e); Fit(); }
     private void Fit() { int wanted = this.Dpi(InEditor ? 24 : 30); if (ItemHeight != wanted) ItemHeight = wanted; }
@@ -499,7 +524,9 @@ public sealed class PagePanel : Panel
         Dock = DockStyle.Fill;
         Visible = false;
         SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+        Controls.Add(_moving);
         Controls.Add(_sheet);
+        _glide.Tick += (_, _) => Glide();
     }
 
     public PagePanel Add(params CardPanel[] cards)
@@ -511,10 +538,190 @@ public sealed class PagePanel : Panel
         return this;
     }
 
-    protected override void OnLayout(LayoutEventArgs e) { base.OnLayout(e); Arrange(); }
+    protected override void OnLayout(LayoutEventArgs e) { base.OnLayout(e); if (e.AffectedControl != _moving) Arrange(); }
     protected override void OnVisibleChanged(EventArgs e) { base.OnVisibleChanged(e); if (Visible) Arrange(); }
 
     private int Most => Math.Max(0, _high - Height);
+
+    // ------------------------------------------------------------- scrolling
+    //
+    // While the page moves, a picture of it is shown and not the page. Every button and list is a window of its own, and Windows puts them on the
+    // screen one after the other; however fast that was, on a slow PC they were seen moving one by one. A picture moves as one piece.
+    // When it stands still, the real page is put behind it at the same place, painted, and the picture goes away.
+
+    private sealed class Moving : Control
+    {
+        public Moving()
+        {
+            SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer, true);
+            SetStyle(ControlStyles.Selectable, false);
+            Visible = false;
+        }
+        protected override void OnPaint(PaintEventArgs e) => ((PagePanel)Parent!).PaintMoving(e.Graphics);
+        protected override void OnMouseDown(MouseEventArgs e) { base.OnMouseDown(e); ((PagePanel)Parent!).Settle(); }
+    }
+
+    private readonly Moving _moving = new();
+    private readonly System.Windows.Forms.Timer _glide = new() { Interval = 10 };
+    private readonly Dictionary<Control, Bitmap> _pictures = new(); // the heading (key: the sheet) and the cards that were seen so far
+    private double _from;
+    private int _goal;
+    private long _sinceMove, _stillSince;
+    private const double GlideMs = 55;
+
+    /// <summary>Where the page is going to.</summary>
+    public int Target => _moving.Visible ? _goal : _top;
+
+    private void GlideTo(int top)
+    {
+        top = Math.Clamp(top, 0, Most);
+        if (top == Target) return;
+        if (!_moving.Visible)
+        {
+            try
+            {
+                _shown = _top;
+                _moving.SetBounds(0, 0, _sheet.Width, Height);
+                foreach (var (c, _) in InSight(_top)) Picture(c); // before anything changes on the screen
+                _moving.Visible = true;
+                _moving.BringToFront();
+            }
+            catch (Exception ex) { Diary.Add("Scrolling without a picture: " + ex.Message); Forget(); ScrollTo(top); return; }
+        }
+        (_from, _goal, _sinceMove, _stillSince) = (_shown, top, System.Diagnostics.Stopwatch.GetTimestamp(), 0);
+        _glide.Start();
+    }
+
+    private double _shown; // the place of the picture now
+
+    private void Glide()
+    {
+        double ms = System.Diagnostics.Stopwatch.GetElapsedTime(_sinceMove).TotalMilliseconds;
+        double next = _goal + (_from - _goal) * Math.Exp(-ms / GlideMs); // from the clock, so a late step is not a slow one
+        if (Math.Abs(next - _goal) < 0.7) next = _goal;
+        if ((int)Math.Round(next) != (int)Math.Round(_shown))
+        {
+            _shown = next;
+            _moving.Invalidate();
+            _moving.Update();
+            InvalidateBar();
+            Update();
+        }
+        _shown = next;
+        if (next != _goal) return;
+        if (_stillSince == 0) { _stillSince = Environment.TickCount64; return; }
+        if (Environment.TickCount64 - _stillSince > 140 && _grip < 0) Settle(); // not between two steps of the wheel
+    }
+
+    /// <summary>Puts the real page where its picture is.</summary>
+    private void Settle()
+    {
+        if (!_moving.Visible) return;
+        _glide.Stop();
+        _shown = _goal;
+        _moving.Invalidate();
+        _moving.Update();
+        ScrollTo(_goal);
+        _moving.Visible = false;
+        if (IsHandleCreated) RedrawWindow(Handle, IntPtr.Zero, IntPtr.Zero, 0x80 | 0x100);
+        Forget();
+    }
+
+    private void Forget()
+    {
+        _glide.Stop();
+        _moving.Visible = false;
+        foreach (var picture in _pictures.Values) picture.Dispose();
+        _pictures.Clear();
+        foreach (var row in _rowPictures.Values) row.Dispose();
+        _rowPictures.Clear();
+    }
+
+    /// <summary>The heading and the cards that can be seen when the page is moved up by so much.</summary>
+    private IEnumerable<(Control Control, Rectangle Place)> InSight(int top)
+    {
+        var all = Cards.Select(c => ((Control)c, c.Bounds)).Prepend((_sheet, new Rectangle(0, 0, _sheet.Width, this.Dpi(84))));
+        return all.Where(p => p.Item2.Bottom > top && p.Item2.Top < top + Height).Select(p => (p.Item1, new Rectangle(p.Item2.X, p.Item2.Y - top, p.Item2.Width, p.Item2.Height)));
+    }
+
+    private void PaintMoving(Graphics g)
+    {
+        g.Clear(BackColor);
+        g.CompositingMode = CompositingMode.SourceCopy;
+        g.InterpolationMode = InterpolationMode.NearestNeighbor;
+        foreach (var (c, place) in InSight((int)Math.Round(_shown)))
+        {
+            g.DrawImageUnscaled(Picture(c), place.Location);
+            // A long list is added row by row, or the first step would have to wait for all of them.
+            foreach (var list in c.Controls.OfType<VideoList>().Where(l => c != _sheet && l.Visible))
+                for (int i = 0; i < list.Items.Count; i++)
+                {
+                    int y = place.Y + list.Top + i * list.ItemHeight;
+                    if (y + list.ItemHeight > 0 && y < Height) g.DrawImageUnscaled(Row(list, i), place.X + list.Left, y);
+                }
+        }
+    }
+
+    // Without transparency: text is painted by GDI, which leaves holes in a picture that has it, and then the letters look fatter.
+    private const System.Drawing.Imaging.PixelFormat Solid = System.Drawing.Imaging.PixelFormat.Format32bppRgb;
+
+    private readonly Dictionary<int, Bitmap> _rowPictures = new();
+    private Bitmap Row(VideoList list, int i)
+    {
+        if (_rowPictures.TryGetValue(i, out var known)) return known;
+        var row = _rowPictures[i] = new Bitmap(Math.Max(1, list.ClientSize.Width), list.ItemHeight, Solid);
+        using var g = Graphics.FromImage(row);
+        AsOnScreen(g, row.Size, inside => list.PaintRow(inside, i));
+        return row;
+    }
+
+    private Bitmap Picture(Control c)
+    {
+        if (_pictures.TryGetValue(c, out var known)) return known;
+        var picture = new Bitmap(Math.Max(1, c.Width), Math.Max(1, c == _sheet ? this.Dpi(84) : c.Height), Solid);
+        _pictures[c] = picture;
+        using var g = Graphics.FromImage(picture);
+        if (c == _sheet) { AsOnScreen(g, picture.Size, PaintHead); return picture; }
+        PaintControl(c, g, picture.Size);
+        foreach (Control part in c.Controls) Add(part);
+        return picture;
+
+        void Add(Control part)
+        {
+            if (!part.Visible || part.Width < 1 || part.Height < 1 || part is VideoList) return;
+            using var own = new Bitmap(part.Width, part.Height, Solid);
+            if (part is TextBox) part.DrawToBitmap(own, new Rectangle(Point.Empty, own.Size)); // painted by Windows
+            else using (var inside = Graphics.FromImage(own)) PaintControl(part, inside, own.Size);
+            g.CompositingMode = CompositingMode.SourceCopy;
+            g.DrawImageUnscaled(own, part.Location);
+        }
+    }
+
+    private void PaintControl(Control c, Graphics g, Size size) => AsOnScreen(g, size, inside =>
+    {
+        inside.Clear(c.BackColor.A == 255 ? c.BackColor : BackColor);
+        if (c is FlatCombo combo) { combo.PaintAll(inside); return; }
+        using var e = new PaintEventArgs(inside, new Rectangle(Point.Empty, size));
+        InvokePaintBackground(c, e);
+        InvokePaint(c, e);
+    });
+
+    /// <summary>Paints by way of a buffer that is like the one of every control, so each point is the same as on the screen.</summary>
+    private void AsOnScreen(Graphics g, Size size, Action<Graphics> paint)
+    {
+        using var screen = Graphics.FromHwnd(Handle);
+        using var buffer = BufferedGraphicsManager.Current.Allocate(screen, new Rectangle(Point.Empty, size));
+        paint(buffer.Graphics);
+        buffer.Render(g);
+    }
+
+    private void InvalidateBar() => Invalidate(new Rectangle(Width - this.Dpi(14), 0, this.Dpi(14), Height));
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing) { Forget(); _glide.Dispose(); }
+        base.Dispose(disposing);
+    }
 
     private void ScrollTo(int top)
     {
@@ -523,7 +730,7 @@ public sealed class PagePanel : Panel
         _top = top;
         _busy = true; // only the sheet moves; putting everything in its place again at every step made the page dance
         try { _sheet.Location = new Point(0, -top); } finally { _busy = false; }
-        Invalidate(new Rectangle(Width - this.Dpi(14), 0, this.Dpi(14), Height));
+        InvalidateBar();
         // Everything that came into view is painted now and at once, not one control after the other.
         if (IsHandleCreated) RedrawWindow(Handle, IntPtr.Zero, IntPtr.Zero, 0x80 | 0x100); // ALLCHILDREN | UPDATENOW
     }
@@ -532,6 +739,7 @@ public sealed class PagePanel : Panel
 
     private void Reveal(Control c)
     {
+        Settle();
         int y = _sheet.PointToClient(c.PointToScreen(Point.Empty)).Y, room = this.Dpi(28);
         if (y - room < _top) ScrollTo(y - room);
         else if (y + c.Height + room > _top + Height) ScrollTo(y + c.Height + room - Height);
@@ -545,7 +753,7 @@ public sealed class PagePanel : Panel
         // A touchpad sends many tiny steps; what is less than a pixel counts for the next one.
         int way = _rest + delta * this.Dpi(90);
         _rest = way % 120;
-        ScrollTo(_top - way / 120);
+        GlideTo(Target - way / 120);
     }
 
     private int _rest;
@@ -553,6 +761,7 @@ public sealed class PagePanel : Panel
     public void Arrange()
     {
         if (_busy || Width < 50 || Height < 10) return;
+        Settle(); // the picture would be an old one
         _busy = true;
         try
         {
@@ -593,7 +802,7 @@ public sealed class PagePanel : Panel
         {
             if (Most == 0) return Rectangle.Empty;
             int w = this.Dpi(8), h = Math.Max(this.Dpi(36), (int)((long)Height * Height / _high));
-            return new Rectangle(Width - w - this.Dpi(3), (int)((long)(Height - h) * _top / Most), w, h);
+            return new Rectangle(Width - w - this.Dpi(3), (int)((long)(Height - h) * (_moving.Visible ? (int)Math.Round(_shown) : _top) / Most), w, h);
         }
     }
 
@@ -601,14 +810,14 @@ public sealed class PagePanel : Panel
     {
         base.OnMouseDown(e);
         if (Most == 0 || e.X < Width - this.Dpi(14)) return;
-        if (e.Y < Bar.Top || e.Y > Bar.Bottom) ScrollTo(_top + (e.Y < Bar.Top ? -1 : 1) * Height * 9 / 10);
+        if (e.Y < Bar.Top || e.Y > Bar.Bottom) GlideTo(Target + (e.Y < Bar.Top ? -1 : 1) * Height * 9 / 10);
         else _grip = e.Y - Bar.Top;
     }
 
     protected override void OnMouseMove(MouseEventArgs e)
     {
         base.OnMouseMove(e);
-        if (_grip >= 0 && Height > Bar.Height) ScrollTo((int)((long)(e.Y - _grip) * Most / (Height - Bar.Height)));
+        if (_grip >= 0 && Height > Bar.Height) GlideTo((int)((long)(e.Y - _grip) * Most / (Height - Bar.Height)));
     }
 
     protected override void OnMouseUp(MouseEventArgs e) { base.OnMouseUp(e); _grip = -1; }
@@ -720,6 +929,10 @@ public sealed class VideoList : ListBox
         if (e is HandledMouseEventArgs handled) handled.Handled = true;
         for (Control? c = Parent; c != null; c = c.Parent) if (c is PagePanel page) { page.Wheel(e.Delta); return; }
     }
+
+    /// <summary>One row, for the moving picture of the page.</summary>
+    public void PaintRow(Graphics g, int i) =>
+        OnDrawItem(new DrawItemEventArgs(g, Font, new Rectangle(0, 0, ClientSize.Width, ItemHeight), i, i == SelectedIndex ? DrawItemState.Selected : DrawItemState.None));
 
     private (int Row, int Button) _over = (-1, -1);
 
