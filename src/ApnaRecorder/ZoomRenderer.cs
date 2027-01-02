@@ -16,60 +16,89 @@ public static class ZoomRenderer
 {
     public const double GlideSeconds = 0.6;
 
+    /// <summary>A file with a part of the finished video.</summary>
+    public sealed record Part(string File, double Seconds);
+
     /// <param name="startView">Picture part visible when this video starts (full picture = not zoomed).</param>
     /// <param name="webcamBox">Webcam picture inside the video; it stays in place while the rest zooms.</param>
     /// <param name="webcamVisible">Seconds during which the webcam picture was on. Null = always.</param>
-    public static async Task<string> RenderAsync(string ffmpeg, string video, string workFolder, double duration,
+    /// <returns>The files that make up the video, in order.</returns>
+    public static async Task<List<Part>> RenderAsync(string ffmpeg, string video, string workFolder, double duration,
         RectangleF startView, IReadOnlyList<ZoomStep> steps, RecordingSettings s, CaptureMethod method,
-        Rectangle? webcamBox, IReadOnlyList<(double From, double To)>? webcamVisible = null, Action<double>? progress = null)
+        Rectangle? webcamBox, IReadOnlyList<(double From, double To)>? webcamVisible = null, Action<double>? progress = null, Action<string>? report = null)
     {
         var (w, h) = CaptureCommand.TargetSize(s);
         var full = new RectangleF(0, 0, w, h);
         var ranges = ZoomedRanges(startView, steps, full, duration);
-        if (ranges.Count == 0) return video;
+        if (ranges.Count == 0) return new List<Part> { new(video, duration) };
 
         var folder = Path.Combine(workFolder, Path.GetFileNameWithoutExtension(video) + "-zoom");
         Directory.CreateDirectory(folder);
         var pieces = await SplitAsync(ffmpeg, video, folder, ranges, duration);
         bool Zoomed(Piece p) => ranges.Any(r => p.Start < r.End && p.End > r.Start);
+        report?.Invoke($"  zoomed: {ranges.Sum(r => r.End - r.Start):0} of {duration:0} s, {pieces.Count(Zoomed)} of {pieces.Count} piece(s) are made again, the others are copied");
 
-        // The zoom filter uses only one processor core, so several pieces are rendered side by side.
-        async Task RenderAll(List<Piece> wanted)
+        double total = Math.Max(0.1, pieces.Where(Zoomed).Sum(p => p.End - p.Start));
+        var done = new double[pieces.Count];
+        // Reading the video with the graphics chip takes work from the processor, but it is not faster on every PC. So the first pieces are
+        // made in both ways, and the PC remembers which one was quicker.
+        bool? chip = StartCache.Get("zoomread", s.Encoder ?? "") is { } known ? known == "chip" : null;
+        int lanes = Math.Clamp(Environment.ProcessorCount / 2, 1, 4); // the zoom filter uses only one processor core
+
+        async Task<double> RenderAll(List<Piece> wanted, bool byChip)
         {
-            double total = Math.Max(0.1, wanted.Sum(p => p.End - p.Start));
-            var done = new double[wanted.Count];
-            using var free = new SemaphoreSlim(Math.Clamp(Environment.ProcessorCount / 2, 1, 4));
-            await Task.WhenAll(wanted.Select(async (p, i) =>
+            var watch = System.Diagnostics.Stopwatch.StartNew();
+            using var free = new SemaphoreSlim(lanes);
+            await Task.WhenAll(wanted.Select(async p =>
             {
                 await free.WaitAsync();
                 try
                 {
-                    p.Rendered = Path.Combine(folder, $"zoomed{pieces.IndexOf(p)}.mp4");
-                    await RenderPieceAsync(ffmpeg, p, w, h, startView, steps, s, method, webcamBox, webcamVisible ?? new[] { (0.0, duration) },
-                        sec => { done[i] = sec; progress?.Invoke(Math.Clamp(done.Sum() / total, 0, 1)); });
+                    int i = pieces.IndexOf(p);
+                    p.Rendered = Path.Combine(folder, $"zoomed{i}.mp4");
+                    void Moved(double sec) { done[i] = Math.Min(sec, p.End - p.Start); progress?.Invoke(Math.Clamp(done.Sum() / total, 0, 1)); }
+                    Task Render(bool hardware) => RenderPieceAsync(ffmpeg, p, w, h, startView, steps, s, method, webcamBox, webcamVisible ?? new[] { (0.0, duration) }, hardware, Moved);
+                    if (!byChip) { await Render(false); return; }
+                    try { await Render(true); }
+                    catch (Exception ex)
+                    {
+                        if (chip != false) report?.Invoke("  reading with the graphics chip did not work, the processor does it: " + ex.Message.ReplaceLineEndings(" ")[..Math.Min(200, ex.Message.ReplaceLineEndings(" ").Length)]);
+                        chip = false;
+                        await Render(false);
+                    }
                 }
                 finally { free.Release(); }
             }));
+            return wanted.Sum(p => p.End - p.Start) / Math.Max(0.01, watch.Elapsed.TotalSeconds);
         }
 
-        await RenderAll(pieces.Where(Zoomed).ToList());
+        var open = pieces.Where(Zoomed).ToList();
+        if (chip == null && open.Count >= lanes * 4)
+        {
+            double plain = await RenderAll(open.Take(lanes).ToList(), false), helped = await RenderAll(open.Skip(lanes).Take(lanes).ToList(), true);
+            open = open.Skip(lanes * 2).ToList();
+            chip = chip != false && helped > plain;
+            StartCache.Set("zoomread", s.Encoder ?? "", chip == true ? "chip" : "processor");
+            report?.Invoke($"  zoom speed: {plain * s.Fps:0} pictures per second with the processor, {helped * s.Fps:0} when the graphics chip reads the video");
+        }
+        if (open.Count > 0)
+        {
+            double speed = await RenderAll(open, chip == true);
+            report?.Invoke($"  zoom: {speed * s.Fps:0} pictures per second, {lanes} at the same time, video read by the {(chip == true ? "graphics chip" : "processor")}");
+        }
 
-        // Copied and rendered parts may only be joined when their H.264 headers are the same.
+        // Copied and rendered parts may only be joined when they are decoded in the same way.
         // They normally are (same encoder, same settings); if not, render every part.
         var header = Mp4File.AvcConfig(pieces.First(p => p.Rendered != null).Rendered!);
-        if (pieces.Any(p => p.Rendered == null && !Mp4File.AvcConfig(p.File).AsSpan().SequenceEqual(header)))
-            await RenderAll(pieces.Where(p => p.Rendered == null).ToList());
-        if (pieces.Count == 1) return pieces[0].Rendered!;
-
-        var list = new StringBuilder("ffconcat version 1.0\n");
-        foreach (var p in pieces)
-            list.Append("file '" + (p.Rendered ?? p.File).Replace('\\', '/').Replace("'", "'\\''") + "'\n")
-                .Append(CultureInfo.InvariantCulture, $"duration {p.End - p.Start:0.######}\n");
-        var listPath = Path.Combine(folder, "list.txt");
-        await File.WriteAllTextAsync(listPath, list.ToString());
-        var output = Path.Combine(workFolder, Path.GetFileNameWithoutExtension(video) + "-zoomed.mp4");
-        await RunOrThrow(ffmpeg, $"-hide_banner -loglevel error -y -f concat -safe 0 -i {Ffmpeg.Quote(listPath)} -c copy {Ffmpeg.Quote(output)}");
-        return output;
+        var other = pieces.Where(p => p.Rendered == null && !Mp4File.SameDecoding(Mp4File.AvcConfig(p.File), header)).ToList();
+        if (other.Count > 0)
+        {
+            report?.Invoke($"  THE PIECES DO NOT FIT TOGETHER, so the whole video is made again. Copied: {Convert.ToHexString(Mp4File.AvcConfig(other[0].File))}, made: {Convert.ToHexString(header)}");
+            total += pieces.Where(p => p.Rendered == null).Sum(p => p.End - p.Start);
+            await RenderAll(pieces.Where(p => p.Rendered == null).ToList(), chip == true);
+        }
+        // The sound may go on a little longer than the picture; then the last picture stays.
+        return pieces.Select((p, i) => new Part(p.Rendered ?? p.File, (i == pieces.Count - 1 ? Math.Max(p.End, duration) : p.End) - p.Start)).ToList();
     }
 
     // ------------------------------------------------------------- planning
@@ -143,11 +172,11 @@ public static class ZoomRenderer
 
     private static async Task RenderPieceAsync(string ffmpeg, Piece piece, int w, int h, RectangleF startView,
         IReadOnlyList<ZoomStep> steps, RecordingSettings s, CaptureMethod method, Rectangle? cam,
-        IReadOnlyList<(double From, double To)> camVisible, Action<double> progress)
+        IReadOnlyList<(double From, double To)> camVisible, bool byChip, Action<double> progress)
     {
         var graph = new StringBuilder();
         string mask = "";
-        graph.Append($"[0:v]fps={s.Fps}");
+        graph.Append($"[0:v]{(byChip ? "format=nv12,format=yuv420p," : "")}fps={s.Fps}");
         string zoom = $"zoompan=z='{w}/({Glide(startView, steps, piece, r => r.Width)})':" +
                       $"x='{Glide(startView, steps, piece, r => r.X)}':y='{Glide(startView, steps, piece, r => r.Y)}':" +
                       $"d=1:s={w}x{h}:fps={s.Fps}";
@@ -174,9 +203,9 @@ public static class ZoomRenderer
         // Long zoom paths do not fit on a command line, so the filter goes through a file.
         var graphFile = piece.Rendered + ".txt";
         await File.WriteAllTextAsync(graphFile, graph.ToString());
-        await RunOrThrow(ffmpeg, $"-hide_banner -loglevel error -nostats -progress pipe:1 -y -i {Ffmpeg.Quote(piece.File)} {mask}" +
+        await RunOrThrow(ffmpeg, $"-hide_banner -loglevel error -nostats -progress pipe:1 -y {(byChip ? "-hwaccel d3d11va " : "")}-i {Ffmpeg.Quote(piece.File)} {mask}" +
             $"-/filter_complex {Ffmpeg.Quote(graphFile)} -map \"[v]\" -fps_mode cfr -r {s.Fps} " +
-            $"{CaptureCommand.EncoderArgs(s, w, h)}-an -video_track_timescale {CaptureCommand.TimeScale} {Ffmpeg.Quote(piece.Rendered!)}", progress);
+            $"{CaptureCommand.EncoderArgs(s, w, h)}-an -video_track_timescale {CaptureCommand.TimeScale} {Ffmpeg.Quote(piece.Rendered!)}", progress, byChip ? TimeSpan.FromMinutes(5) : null);
     }
 
     private static string EnableDuring(List<(double From, double To)> times, double pieceStart) => Sum(times.Select(v =>
@@ -217,9 +246,9 @@ public static class ZoomRenderer
     private static string Glide(RectangleF startView, IReadOnlyList<ZoomStep> steps, Piece piece, Func<RectangleF, float> pick) =>
         Glide(startView, steps, piece.Start, piece.End, pick);
 
-    private static async Task RunOrThrow(string ffmpeg, string args, Action<double>? progress = null)
+    private static async Task RunOrThrow(string ffmpeg, string args, Action<double>? progress = null, TimeSpan? limit = null)
     {
-        var (exit, log) = await Ffmpeg.RunAsync(ffmpeg, args, TimeSpan.FromHours(6), default, progress);
+        var (exit, log) = await Ffmpeg.RunAsync(ffmpeg, args, limit ?? TimeSpan.FromHours(6), default, progress);
         if (exit != 0) throw new InvalidOperationException("Zoom rendering failed.\n" + log);
     }
 }
