@@ -18,6 +18,7 @@ public sealed class EditorForm : Form
     private readonly EditorPanel _panel;
     private readonly Label _status = new() { Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleLeft, ForeColor = EditorUi.Dim, AutoEllipsis = true };
     private readonly ProgressBar _progress = new() { Dock = DockStyle.Right, Width = 220, Maximum = 1000, Visible = false };
+    private readonly SavePanel _overlay = new(inEditor: true) { Dock = DockStyle.None };
     private readonly Label _saving = new() { Dock = DockStyle.Right, Width = 190, TextAlign = ContentAlignment.MiddleRight, ForeColor = EditorUi.Text, Visible = false, Padding = new Padding(0, 0, 8, 0) };
     private readonly FlatButton _cancel, _split, _delete, _freeze, _remove, _keep, _undo, _redo, _voice, _group, _ungroup;
     private readonly ToolRow _tools = new() { Dock = DockStyle.Bottom, Height = 46, BackColor = EditorUi.Side };
@@ -126,6 +127,8 @@ public sealed class EditorForm : Form
         Controls.Add(_timeline);
         Controls.Add(bottom);
         Controls.Add(_top);
+        Controls.Add(_overlay);
+        _overlay.PlayClicked += () => { try { Process.Start(new ProcessStartInfo(_overlay.File) { UseShellExecute = true }); } catch (Exception ex) { _status.Text = "The video cannot be played: " + ex.Message; } };
         ResumeLayout(false);
         PerformLayout();
 
@@ -695,11 +698,12 @@ public sealed class EditorForm : Form
         if (_panel != null && WindowState != FormWindowState.Minimized)
         {
             bool large = ClientSize.Width >= this.Dpi(1250), small = ClientSize.Width < this.Dpi(1000);
-            int left = this.Dpi(large ? 308 : small ? 176 : 262), right = this.Dpi(large ? 340 : small ? 250 : 290);
+            int left = this.Dpi(large ? 308 : small ? 184 : 264), right = this.Dpi(large ? 340 : small ? 250 : 290);
             if (_library.Width != left) _library.Width = left;
             if (_panel.Width != right) _panel.Width = right;
         }
         base.OnLayout(e);
+        if (_overlay != null && _top != null) _overlay.SetBounds(0, _top.Bottom, ClientSize.Width, Math.Max(10, _cancel.Parent!.Top - _top.Bottom)); // the line with Cancel stays free
     }
 
     private void RefreshAll()
@@ -907,6 +911,7 @@ public sealed class EditorForm : Form
         _progress.Value = 0;
         _cancel.Enabled = true;
         _saving.Text = "Saving...";
+        _overlay.Begin();
         _status.Text = "Saving " + Path.GetFileName(target) + ". You can go on working.";
         UpdateButtons();
         void Moved(double part)
@@ -916,6 +921,7 @@ public sealed class EditorForm : Form
             _progress.Value = (int)(part * 1000);
             if (!_cancel.Enabled) return; // stopping
             double left = watch.Elapsed.TotalSeconds * (1 - part) / part;
+            _overlay.Progress(new SaveState(part, watch.Elapsed.TotalSeconds > 4 && part > 0.03 ? left : -1, ""));
             _saving.Text = $"Saving {part * 100:0} %" + (watch.Elapsed.TotalSeconds > 4 && part > 0.03 ? $", about {Time(left, tenths: false)} left" : "");
         }
         var work = Task.Run(async () =>
@@ -945,6 +951,7 @@ public sealed class EditorForm : Form
             if (only == null) _saved = state;
             if (!IsDisposed)
                 _status.Text = $"Saved in {watch.Elapsed.TotalSeconds:0.0} s{(copied > 0.01 ? $" ({copied * 100:0} % copied without quality loss)" : "")}: {file}";
+            if (!IsDisposed) _overlay.Done(file, $"{new FileInfo(file).Length / 1048576.0:0.0} MB, saved in {watch.Elapsed.TotalSeconds:0} seconds\nFolder: {Path.GetDirectoryName(file)}");
             Exported?.Invoke(file);
         }
         catch (OperationCanceledException) { if (!IsDisposed) _status.Text = "Cancelled. Nothing was saved."; }
@@ -962,6 +969,7 @@ public sealed class EditorForm : Form
         }
         finally
         {
+            if (!IsDisposed && !_overlay.IsDone) _overlay.Visible = false;
             Ffmpeg.HoldChanged -= Held;
             Ending.Remove(work);
             if (_exporting == cancel) _exporting = null;
@@ -1046,7 +1054,7 @@ public sealed class TopBar : Panel
         using var bold = new Font("Segoe UI", 10.5f, FontStyle.Bold);
         x += s + this.Dpi(9);
         TextRenderer.DrawText(g, "ApnaRecorder", bold, new Rectangle(x, 0, Width, Height), EditorUi.Text, Ui.OneLine | TextFormatFlags.NoPadding);
-        x += TextRenderer.MeasureText("ApnaRecorder", bold, Size.Empty, Ui.OneLine | TextFormatFlags.NoPadding).Width + this.Dpi(18);
+        x += Ui.Wide("ApnaRecorder", bold, TextFormatFlags.NoPadding) + this.Dpi(18);
         int room = (_buttons.Count > 0 ? _buttons[0].Left : Width) - x - this.Dpi(12);
         if (room > this.Dpi(60)) TextRenderer.DrawText(g, _file, Font, new Rectangle(x, 0, room, Height), EditorUi.Dim, Ui.OneLine | TextFormatFlags.NoPadding);
         using var line = new Pen(EditorUi.Line);
