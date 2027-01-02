@@ -59,6 +59,14 @@ public static class WindowEnumerator
         return result;
     }
 
+    /// <summary>The visible part of a window on the screen.</summary>
+    public static Rectangle WindowBounds(IntPtr hWnd)
+    {
+        Rect r;
+        try { if (DwmGetWindowAttribute(hWnd, 9, out r, Marshal.SizeOf<Rect>()) < 0) GetWindowRect(hWnd, out r); } catch { GetWindowRect(hWnd, out r); }
+        return Rectangle.FromLTRB(r.Left, r.Top, r.Right, r.Bottom);
+    }
+
     public static Size WindowSize(IntPtr hWnd) =>
         GetWindowRect(hWnd, out var r)
             ? new Size(Math.Max(2, r.Right - r.Left), Math.Max(2, r.Bottom - r.Top))
