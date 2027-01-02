@@ -5,8 +5,8 @@ Store version should also run on PCs with Smart App Control. The normal installe
 
 | Artifact on GitHub Actions | For |
 |---|---|
-| `ApnaRecorder-Store-v0.8.2` | **Partner Center.** Unzip the artifact and upload the `.msix` inside. It cannot be installed directly, because it is not signed yet. |
-| `ApnaRecorder-Store-TEST-v0.8.2` | A test on an own Windows 11 PC, see below. Never upload this one. |
+| `ApnaRecorder-Store-v0.8.3` | **Partner Center.** Unzip the artifact and upload the `.msix` inside. It cannot be installed directly, because it is not signed yet. |
+| `ApnaRecorder-Store-TEST-v0.8.3` | A test on an own Windows 11 PC, see below. Never upload this one. |
 
 ## Identity and name
 
@@ -22,11 +22,11 @@ The Store does not accept a version that starts with 0, and the fourth number mu
 
 | ApnaRecorder | Package |
 |---|---|
-| 0.8.2 | 1.8.2.0 |
 | 0.8.3 | 1.8.3.0 |
+| 0.8.4 | 1.8.4.0 |
 | 1.0.0 | 2.0.0.0 |
 
-The app itself still shows 0.8.2. Every upload needs a higher version than the last one.
+The app itself still shows 0.8.3. Every upload needs a higher version than the last one.
 
 ## Test on an own PC (Windows 11)
 
@@ -34,7 +34,7 @@ The app itself still shows 0.8.2. Every upload needs a higher version than the l
 2. Right-click Start > **Terminal (Admin)**, go to the folder and run:
 
    ```powershell
-   Add-AppxPackage -Path .\ApnaRecorder-Store-TEST-v0.8.2.msix -AllowUnsigned
+   Add-AppxPackage -Path .\ApnaRecorder-Store-TEST-v0.8.3.msix -AllowUnsigned
    ```
 
 3. Start **ApnaRecorder (Store test)** from the Start menu. It can be installed next to the normal version.
@@ -49,7 +49,7 @@ the first version in Partner Center for a **private audience** (Pricing and avai
 
 ## Upload
 
-1. Partner Center > the app > Start submission > **Packages**: upload `ApnaRecorder-Store-v0.8.2.msix`.
+1. Partner Center > the app > Start submission > **Packages**: upload `ApnaRecorder-Store-v0.8.3.msix`.
 2. **Properties**: category Photo & video or Utilities & tools. Personal information: **Yes**, because the app can use camera and microphone.
    Privacy policy: `https://github.com/thepiratepcofficial-a11y/ApnaRecorder/blob/main/docs/PRIVACY.md`
 3. **Store listing**: description and at least one screenshot of the real app. Icons are ready in `store/listing`. The side panel, drawing tools and live webcam window are in screenshots too: start a recording and press Shot (tick "Side panel + drawer in screenshot", on by default).
