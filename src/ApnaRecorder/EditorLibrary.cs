@@ -221,7 +221,8 @@ public sealed class LibraryTile : Control
     protected override void OnPaint(PaintEventArgs e)
     {
         var g = e.Graphics;
-        using (var back = new SolidBrush(_dragging ? EditorUi.Accent : _inside ? ControlPaint.Light(EditorUi.Field, 0.2f) : EditorUi.Field)) g.FillRectangle(back, ClientRectangle);
+        g.Clear(Parent?.BackColor ?? EditorUi.Side);
+        Ui.Box(g, ClientRectangle, S(6), _dragging ? EditorUi.Accent : _inside ? EditorUi.Field : EditorUi.Card, Color.Transparent);
         var area = new Rectangle(S(5), S(5), Width - 2 * S(5), Height - S(26));
         if (_icon == null || _icon.Size != area.Size)
         {
@@ -232,7 +233,7 @@ public sealed class LibraryTile : Control
         }
         g.DrawImage(_icon, area);
         TextRenderer.DrawText(g, Item.Name, Font, new Rectangle(0, Height - S(21), Width, S(20)), EditorUi.Text, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
-        if (_chosen) using (var pen = new Pen(Color.Gold, S(3))) g.DrawRectangle(pen, 1, 1, Width - 3, Height - 3);
+        if (_chosen) using (var pen = new Pen(EditorUi.Chosen, S(3))) g.DrawRectangle(pen, 1, 1, Width - 3, Height - 3);
     }
 
     protected override void OnMouseEnter(EventArgs e) { _inside = true; Invalidate(); base.OnMouseEnter(e); }
@@ -286,9 +287,10 @@ public sealed class LibraryTile : Control
 public sealed class LibraryPanel : Panel
 {
     private readonly ToolTip _tips;
-    private readonly Label _hint = new() { Dock = DockStyle.Bottom, Height = 58, ForeColor = EditorUi.Dim, Font = new Font("Segoe UI", 8.5f), Padding = new Padding(6, 4, 4, 2) };
-    private readonly FlowLayoutPanel _tabs = new() { Dock = DockStyle.Top, AutoSize = true, Padding = new Padding(3, 4, 0, 2) };
-    private readonly List<(Button Button, FlowLayoutPanel Page, string Hint)> _pages = new();
+    private readonly Label _title = new() { AutoSize = false, ForeColor = EditorUi.Text, Font = new Font("Segoe UI", 12, FontStyle.Bold), TextAlign = ContentAlignment.MiddleLeft };
+    private readonly Label _hint = new() { AutoSize = false, ForeColor = EditorUi.Dim, Font = new Font("Segoe UI", 8.5f) };
+    private readonly Panel _rail = new() { BackColor = EditorUi.Back };
+    private readonly List<(FlatButton Button, FlowLayoutPanel Page, string Hint)> _pages = new();
 
     public event Action<LibraryItem>? Used;
     public event Action<LibraryItem, Point, bool>? Dragged;
@@ -298,28 +300,32 @@ public sealed class LibraryPanel : Panel
     {
         _tips = tips;
         BackColor = EditorUi.Side;
+        Controls.Add(_rail);
+        Controls.Add(_title);
         Controls.Add(_hint);
-        Controls.Add(_tabs);
         const string place = "Click: at the red line. Drag: onto the picture or the time line.";
-        AddPage("Add", place, new LibraryItem[]
+        AddPage("Add", "plus", place, new LibraryItem[]
         {
             new(LibraryKind.Video, "Video", "Another video. You choose where: at the red line, at the beginning or at the end. Or drag it between two clips."),
             new(LibraryKind.VideoOnTop, "Video on top", "A small second video above the first (picture in picture)"),
             new(LibraryKind.Picture, "Picture / logo", "PNG or JPG, for example your logo"),
-            new(LibraryKind.Overlay, "Blur area", "Hides a part of the picture: password, face, phone number") { Overlay = EditorTemplates.BlurredArea },
-            new(LibraryKind.Music, "Music", "Background music; it gets quieter while somebody speaks"),
-            new(LibraryKind.Sound, "Audio file", "Any sound (MP3, WAV, M4A) at the place you choose. To exchange the sound of a video: select the clip, then Sound > Replace audio."),
-            new(LibraryKind.Voice, "Voiceover", "Plays the video and records your voice")
+            new(LibraryKind.Overlay, "Blur area", "Hides a part of the picture: password, face, phone number") { Overlay = EditorTemplates.BlurredArea }
         });
-        AddPage("Text", place, EditorTemplates.Texts().Select(t => new LibraryItem(LibraryKind.Overlay, t.Name, t.Tip) { Overlay = t.Item }));
-        AddPage("Stickers", place, new[]
+        AddPage("Text", "text", place, EditorTemplates.Texts().Select(t => new LibraryItem(LibraryKind.Overlay, t.Name, t.Tip) { Overlay = t.Item }));
+        AddPage("Stickers", "star", place, new[]
         {
             ShapeKind.Arrow, ShapeKind.Pointer, ShapeKind.Box, ShapeKind.Circle, ShapeKind.Highlight, ShapeKind.Line, ShapeKind.Bar, ShapeKind.Bubble, ShapeKind.Check,
             ShapeKind.Cross, ShapeKind.Question, ShapeKind.Warning, ShapeKind.Star, ShapeKind.Heart, ShapeKind.Bell, ShapeKind.Play
         }.Select(s => new LibraryItem(LibraryKind.Overlay, EditorTemplates.NameOf(s), $"{EditorTemplates.NameOf(s)}: colour and size can be changed on the right") { Overlay = EditorTemplates.Sticker(s) }));
-        AddPage("Transitions", "Click: goes between the two clips nearest to the red line. Only one clip: it is cut at the red line.", Transitions.Skip(1));
-        AddPage("Templates", "One click adds several parts together. Then select a part and change its text on the right.",
+        AddPage("Transitions", "trans", "Click: goes between the two clips nearest to the red line. Only one clip: it is cut at the red line.", Transitions.Skip(1));
+        AddPage("Templates", "tmpl", "One click adds several parts together. Then select a part and change its text on the right.",
             EditorTemplates.All.Select(t => new LibraryItem(LibraryKind.Template, t.Name, t.Tip) { Template = t }));
+        AddPage("Sound", "music", "Click: at the red line. Music lies under the whole video.", new LibraryItem[]
+        {
+            new(LibraryKind.Music, "Music", "Background music; it gets quieter while somebody speaks"),
+            new(LibraryKind.Sound, "Audio file", "Any sound (MP3, WAV, M4A) at the place you choose. To exchange the sound of a video: select the clip, then Sound > Replace audio."),
+            new(LibraryKind.Voice, "Voiceover", "Plays the video and records your voice")
+        });
         Open(0);
     }
 
@@ -334,9 +340,10 @@ public sealed class LibraryPanel : Panel
         (Transition.Pixels, "Pixels", "Through large squares"), (Transition.Grain, "Dissolve", "Dot by dot")
     }.Select(t => new LibraryItem(LibraryKind.Transition, t.Item2, t.Item3) { Transition = t.Item1 }).ToArray();
 
-    private void AddPage(string name, string hint, IEnumerable<LibraryItem> items)
+    private void AddPage(string name, string icon, string hint, IEnumerable<LibraryItem> items)
     {
-        var page = new FlowLayoutPanel { Dock = DockStyle.Fill, AutoScroll = true, Visible = false, Padding = new Padding(3, 2, 0, 2), BackColor = EditorUi.Side };
+        var page = new FlowLayoutPanel { AutoScroll = true, Visible = false, BackColor = EditorUi.Side };
+        Ui.ScrollBars(page, dark: true);
         foreach (var item in items)
         {
             var tile = new LibraryTile(item, _tips) { Font = new Font("Segoe UI", 8.5f) };
@@ -346,15 +353,33 @@ public sealed class LibraryPanel : Panel
             page.Controls.Add(tile);
         }
         int number = _pages.Count;
-        var b = EditorUi.Button(name, () => Open(number));
-        b.Font = new Font("Segoe UI", 8.5f);
-        b.Width = EditorUi.TextWidth(name, 8.5f) + 12;
-        b.Height = 27;
-        b.Margin = new Padding(1);
-        _tabs.Controls.Add(b);
+        var b = new FlatButton { Text = name, Icon = icon, Look = ButtonLook.Rail, Font = new Font("Segoe UI", 8.25f) };
+        b.Click += (_, _) => Open(number);
+        _tips.SetToolTip(b, name);
+        _rail.Controls.Add(b);
         _pages.Add((b, page, hint));
         Controls.Add(page);
-        page.BringToFront(); // the filling page is placed last, between tabs and hint
+    }
+
+    /// <summary>Icons on the left, beside them the tiles in as many columns as there is room for.</summary>
+    protected override void OnLayout(LayoutEventArgs e)
+    {
+        base.OnLayout(e);
+        if (_pages.Count < 6) return;
+        bool small = Width < this.Dpi(210);
+        int rail = this.Dpi(small ? 62 : 72), edge = this.Dpi(small ? 6 : 12), room = Width - rail - 2 * edge, y = this.Dpi(6);
+        _rail.SetBounds(0, 0, rail, Height);
+        int high = Math.Clamp((Height - 2 * y) / _pages.Count, this.Dpi(36), this.Dpi(56));
+        foreach (var page in _pages) { page.Button.SetBounds(this.Dpi(3), y, rail - this.Dpi(6), high - this.Dpi(2)); y += high; }
+        _title.SetBounds(rail + edge, this.Dpi(8), room, this.Dpi(28));
+        int hint = TextRenderer.MeasureText(_hint.Text, _hint.Font, new Size(room, 1000), TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix).Height + this.Dpi(2), top = this.Dpi(40) + hint + this.Dpi(6);
+        _hint.SetBounds(rail + edge, this.Dpi(38), room, hint);
+        int gap = this.Dpi(3), tiles = Width - rail - edge, bar = SystemInformation.VerticalScrollBarWidth, columns = Math.Max(1, (tiles - bar) / this.Dpi(78)), tile = (tiles - bar) / columns - 2 * gap;
+        foreach (var page in _pages)
+        {
+            page.Page.SetBounds(rail + edge - gap, top, tiles, Math.Max(10, Height - top));
+            foreach (Control t in page.Page.Controls) { t.Margin = new Padding(gap); var size = new Size(tile, Math.Min(this.Dpi(84), tile * 56 / 100 + this.Dpi(26))); if (t.Size != size) t.Size = size; }
+        }
     }
 
     public void Open(int number)
@@ -362,9 +387,11 @@ public sealed class LibraryPanel : Panel
         for (int i = 0; i < _pages.Count; i++)
         {
             _pages[i].Page.Visible = i == number;
-            _pages[i].Button.BackColor = i == number ? EditorUi.Accent : EditorUi.Field;
+            _pages[i].Button.Chosen = i == number;
         }
+        _title.Text = _pages[number].Button.Text;
         _hint.Text = _pages[number].Hint;
+        PerformLayout();
     }
 
     public const int TransitionPage = 3;
