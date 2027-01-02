@@ -77,6 +77,22 @@ public static class SystemInterop
     /// <summary>Lets an own helper program stand still, or go on.</summary>
     public static void Suspend(Process process, bool stop) => _ = stop ? NtSuspendProcess(process.Handle) : NtResumeProcess(process.Handle);
 
+    [DllImport("user32.dll")] private static extern IntPtr OpenInputDesktop(uint flags, bool inherit, uint access);
+    [DllImport("user32.dll")] private static extern bool CloseDesktop(IntPtr desktop);
+
+    /// <summary>The lock screen or an administrator prompt is shown: no program can capture the screen now.</summary>
+    public static bool IsScreenLocked()
+    {
+        try
+        {
+            var desktop = OpenInputDesktop(0, false, 1);
+            if (desktop == IntPtr.Zero) return true;
+            CloseDesktop(desktop);
+        }
+        catch { /* then we do not know */ }
+        return false;
+    }
+
     // ------------------------------------------------------------ monitors
 
     [StructLayout(LayoutKind.Sequential)]
