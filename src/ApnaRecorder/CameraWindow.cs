@@ -18,6 +18,11 @@ public sealed class CameraWindow : FloatingPanel
     private readonly SizeF _design;
     private readonly Rectangle _area;
     private readonly OverlayMask _shape;
+    private long _paintedAt = Environment.TickCount64, _arrivedAt;
+
+    /// <summary>New pictures come, but none was painted for 3 seconds.</summary>
+    public bool IsStuck => Visible && _hasPicture && Environment.TickCount64 - Interlocked.Read(ref _arrivedAt) < 1000 && Environment.TickCount64 - _paintedAt > 3000;
+
     private int _arrived, _painted; // numbers of the newest picture and of the one on the screen
     private readonly System.Windows.Forms.Timer _look = new() { Interval = 15 };
 
@@ -102,6 +107,7 @@ public sealed class CameraWindow : FloatingPanel
             var data = _bitmap.LockBits(new Rectangle(Point.Empty, _design100), ImageLockMode.WriteOnly, PixelFormat.Format32bppRgb);
             try { Marshal.Copy(picture, 0, data.Scan0, picture.Length); } finally { _bitmap.UnlockBits(data); }
             Interlocked.Increment(ref _arrived);
+            Interlocked.Exchange(ref _arrivedAt, Environment.TickCount64);
         }
         finally { Monitor.Exit(_bitmap); }
     }
@@ -120,6 +126,7 @@ public sealed class CameraWindow : FloatingPanel
         if (IsDisposed) return;
         if (Visible) { Invalidate(); Update(); }
         if (_hasPicture) return;
+        _paintedAt = Environment.TickCount64;
         _hasPicture = true;
         FirstPicture?.Invoke();
     }
@@ -131,7 +138,7 @@ public sealed class CameraWindow : FloatingPanel
         g.InterpolationMode = ClientSize == _design100 ? InterpolationMode.NearestNeighbor : InterpolationMode.HighQualityBilinear;
         g.PixelOffsetMode = PixelOffsetMode.Half;
         // An error here would make Windows Forms paint a red cross from now on, whatever comes.
-        try { lock (_bitmap) if (!_closed) g.DrawImage(_bitmap, new Rectangle(Point.Empty, ClientSize)); }
+        try { lock (_bitmap) if (!_closed) { g.DrawImage(_bitmap, new Rectangle(Point.Empty, ClientSize)); _paintedAt = Environment.TickCount64; } }
         catch (Exception ex) { if (!_noted) { _noted = true; Diary.Add("Webcam window: " + ex.Message); } }
         g.Restore(state);
         if (!_waiting) return;
