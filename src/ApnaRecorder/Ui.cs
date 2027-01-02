@@ -60,6 +60,13 @@ public static class Ui
 
     public static int Dpi(this Control c, double pixels) => (int)Math.Round(pixels * c.DeviceDpi / 96.0);
 
+    /// <summary>
+    /// Width of a text in one line. Never with <see cref="OneLine"/>: asked with "..." Windows first shortens the text to the offered room and
+    /// then gives the width of what is left, so in v0.8.0 the buttons were only as wide as "Te...".
+    /// </summary>
+    public static int Wide(string text, Font font, TextFormatFlags more = 0) => text.Length == 0 ? 0
+        : TextRenderer.MeasureText(text, font, new Size(int.MaxValue, int.MaxValue), TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix | more).Width;
+
     [DllImport("dwmapi.dll")] private static extern int DwmSetWindowAttribute(IntPtr window, int attribute, ref int value, int size);
 
     [DllImport("uxtheme.dll", CharSet = CharSet.Unicode)] private static extern int SetWindowTheme(IntPtr window, string? name, string? ids);
@@ -120,7 +127,7 @@ public class FlatButton : Button
     public int Wanted()
     {
         if (Short) return this.Dpi(38);
-        int text = Text.Length == 0 ? 0 : TextRenderer.MeasureText(Text, Font, Size.Empty, Ui.OneLine).Width;
+        int text = Ui.Wide(Text, Font);
         return text + (_icon.Length > 0 ? this.Dpi(26) : 0) + (_sample != null ? this.Dpi(24) : 0) + this.Dpi(26);
     }
 
@@ -163,7 +170,7 @@ public class FlatButton : Button
         {
             bool left = Look is ButtonLook.Nav or ButtonLook.Editor;
             string text = Short ? "" : Text;
-            int width = text.Length == 0 ? 0 : TextRenderer.MeasureText(text, Font, Size.Empty, Ui.OneLine).Width, gap = this.Dpi(left ? 12 : 7), all = width;
+            int width = Ui.Wide(text, Font), gap = this.Dpi(left ? 12 : 7), all = width;
             int sample = _sample != null ? this.Dpi(16) : 0;
             if (_icon.Length > 0) all += size + (width > 0 ? gap : 0);
             if (sample > 0) all += sample + gap;
@@ -395,7 +402,7 @@ public class CardPanel : Panel
         {
             Toggle t => t.Hint.Length > 0 ? 42 : 30,
             PickCard => 94,
-            FlatSlider => 30,
+            FlatSlider or LevelBar => 30,
             Label => 0,
             FlatButton or ComboBox or TextBox => 36,
             _ => p.Control.Height
@@ -467,79 +474,182 @@ public class CardPanel : Panel
     }
 }
 
-/// <summary>One page of the main window: a heading and cards, in one or two columns, whatever the window has room for.</summary>
+/// <summary>
+/// One page of the main window: a heading and cards, in one or two columns, whatever the window has room for. It scrolls by itself, and only up and
+/// down: the scrolling of Windows Forms also moved pages to the left, below the menu.
+/// </summary>
 public sealed class PagePanel : Panel
 {
+    private sealed class Sheet : Panel
+    {
+        public Sheet() => SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+        protected override void OnPaint(PaintEventArgs e) => ((PagePanel)Parent!).PaintHead(e.Graphics);
+    }
+
     private readonly string _title, _text;
     private readonly List<CardPanel[]> _rows = new();
+    private readonly Sheet _sheet = new();
     private bool _busy;
+    private int _top, _high, _grip = -1; // scrolled so far, height of everything, where the bar was taken
+
+    public IEnumerable<CardPanel> Cards => _rows.SelectMany(r => r);
 
     public PagePanel(string title, string text)
     {
         (_title, _text) = (title, text);
         Dock = DockStyle.Fill;
-        AutoScroll = true;
         Visible = false;
         SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+        Controls.Add(_sheet);
     }
 
-    public PagePanel Add(params CardPanel[] cards) { _rows.Add(cards); Controls.AddRange(cards); return this; }
+    public PagePanel Add(params CardPanel[] cards)
+    {
+        _rows.Add(cards);
+        _sheet.Controls.AddRange(cards);
+        // With the Tab key the chosen part comes into view.
+        foreach (var card in cards) foreach (Control c in card.Controls) c.Enter += (_, _) => { if (MouseButtons == MouseButtons.None) Reveal(c); };
+        return this;
+    }
 
     protected override void OnLayout(LayoutEventArgs e) { base.OnLayout(e); Arrange(); }
     protected override void OnVisibleChanged(EventArgs e) { base.OnVisibleChanged(e); if (Visible) Arrange(); }
 
-    protected override void OnScroll(ScrollEventArgs e) { base.OnScroll(e); Invalidate(); }
-    protected override void OnMouseWheel(MouseEventArgs e) { base.OnMouseWheel(e); Invalidate(); }
+    private int Most => Math.Max(0, _high - Height);
 
-    /// <summary>The wheel was turned over a part that does not use it.</summary>
-    public void Wheel(int delta)
+    private void ScrollTo(int top)
     {
-        AutoScrollPosition = new Point(0, -AutoScrollPosition.Y - delta * this.Dpi(90) / 120);
+        top = Math.Clamp(top, 0, Most);
+        if (top == _top && _sheet.Top == -top) return;
+        _top = top;
+        _sheet.Location = new Point(0, -top);
         Invalidate();
     }
 
-    public void Arrange()
+    private void Reveal(Control c)
     {
-        int width = -1;
-        for (int i = 0; i < 2 && width != ClientSize.Width; i++) { width = ClientSize.Width; ArrangeOnce(); } // again if the scroll bar came or went
+        int y = _sheet.PointToClient(c.PointToScreen(Point.Empty)).Y, room = this.Dpi(28);
+        if (y - room < _top) ScrollTo(y - room);
+        else if (y + c.Height + room > _top + Height) ScrollTo(y + c.Height + room - Height);
     }
 
-    private void ArrangeOnce()
+    protected override void OnMouseWheel(MouseEventArgs e) { base.OnMouseWheel(e); Wheel(e.Delta); }
+
+    /// <summary>The wheel was turned here, or over a part that does not use it.</summary>
+    public void Wheel(int delta) => ScrollTo(_top - delta * this.Dpi(90) / 120);
+
+    public void Arrange()
     {
-        if (_busy || Width < 50) return;
+        if (_busy || Width < 50 || Height < 10) return;
         _busy = true;
         try
         {
-            int edge = this.Dpi(24), gap = this.Dpi(16), width = Math.Min(ClientSize.Width, this.Dpi(1500)) - 2 * edge;
-            int y = this.Dpi(84) + AutoScrollPosition.Y;
-            foreach (var row in _rows)
-            {
-                // A column needs about 340 pixels.
-                int columns = Math.Clamp(width / this.Dpi(340), 1, row.Length), x = edge, high = 0, n = 0;
-                int each = (width - gap * (columns - 1)) / columns;
-                foreach (var card in row)
-                {
-                    card.ListHeight = Math.Max(this.Dpi(224), ClientSize.Height - this.Dpi(250));
-                    int h = card.Arrange(each);
-                    card.SetBounds(x, y, each, h);
-                    high = Math.Max(high, h);
-                    x += each + gap;
-                    if (++n % columns == 0 || n == row.Length) { y += high + gap; x = edge; high = 0; }
-                }
-            }
-            AutoScrollMinSize = new Size(0, y - AutoScrollPosition.Y + this.Dpi(4));
+            // The bar needs a strip on the right, which makes the cards narrower and perhaps higher.
+            int bar = this.Dpi(14);
+            _high = Place(Width);
+            if (_high > Height) _high = Place(Width - bar);
+            _sheet.SetBounds(0, -(_top = Math.Clamp(_top, 0, Most)), _high > Height ? Width - bar : Width, Math.Max(_high, Height));
         }
         finally { _busy = false; }
+        Invalidate();
+    }
+
+    private int Place(int room)
+    {
+        int edge = this.Dpi(24), gap = this.Dpi(16), width = Math.Min(room, this.Dpi(1500)) - 2 * edge, y = this.Dpi(84);
+        foreach (var row in _rows)
+        {
+            // A column needs about 340 pixels.
+            int columns = Math.Clamp(width / this.Dpi(340), 1, row.Length), x = edge, high = 0, n = 0;
+            int each = (width - gap * (columns - 1)) / columns;
+            foreach (var card in row)
+            {
+                card.ListHeight = Math.Max(this.Dpi(224), Height - this.Dpi(250));
+                int h = card.Arrange(each);
+                card.SetBounds(x, y, each, h);
+                high = Math.Max(high, h);
+                x += each + gap;
+                if (++n % columns == 0 || n == row.Length) { y += high + gap; x = edge; high = 0; }
+            }
+        }
+        return y + this.Dpi(4);
+    }
+
+    private Rectangle Bar
+    {
+        get
+        {
+            if (Most == 0) return Rectangle.Empty;
+            int w = this.Dpi(8), h = Math.Max(this.Dpi(36), (int)((long)Height * Height / _high));
+            return new Rectangle(Width - w - this.Dpi(3), (int)((long)(Height - h) * _top / Most), w, h);
+        }
+    }
+
+    protected override void OnMouseDown(MouseEventArgs e)
+    {
+        base.OnMouseDown(e);
+        if (Most == 0 || e.X < Width - this.Dpi(14)) return;
+        if (e.Y < Bar.Top || e.Y > Bar.Bottom) ScrollTo(_top + (e.Y < Bar.Top ? -1 : 1) * Height * 9 / 10);
+        else _grip = e.Y - Bar.Top;
+    }
+
+    protected override void OnMouseMove(MouseEventArgs e)
+    {
+        base.OnMouseMove(e);
+        if (_grip >= 0 && Height > Bar.Height) ScrollTo((int)((long)(e.Y - _grip) * Most / (Height - Bar.Height)));
+    }
+
+    protected override void OnMouseUp(MouseEventArgs e) { base.OnMouseUp(e); _grip = -1; }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        e.Graphics.Clear(BackColor);
+        if (Most > 0) Ui.Box(e.Graphics, Bar, this.Dpi(4), Ui.FieldEdge, Color.Transparent);
+    }
+
+    private void PaintHead(Graphics g)
+    {
+        g.Clear(BackColor);
+        using var big = Ui.Sized(Font, 1.8f, FontStyle.Bold);
+        int x = this.Dpi(24), y = this.Dpi(16);
+        TextRenderer.DrawText(g, _title, big, new Point(x, y), Ui.Ink, TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix);
+        TextRenderer.DrawText(g, _text, Font, new Rectangle(x, y + this.Dpi(36), _sheet.Width - 2 * x, this.Dpi(24)), Ui.Soft, Ui.OneLine | TextFormatFlags.NoPadding);
+    }
+}
+
+/// <summary>Shows how loud it is right now, so the user sees the voice arriving.</summary>
+public sealed class LevelBar : Control
+{
+    private double _shown, _peak;
+    private long _peakAt;
+
+    public LevelBar() => SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+
+    /// <param name="peak">0 to 1 as in the sound file. Shown like the ear hears it: 50 dB below full is the left end.</param>
+    public void Show(float peak)
+    {
+        double now = peak <= 0.00001 ? 0 : Math.Clamp((20 * Math.Log10(peak) + 50) / 50, 0, 1);
+        double shown = Math.Max(now, _shown - 0.06); // up at once, down softly
+        long time = Environment.TickCount64;
+        if (shown >= _peak || time - _peakAt > 1200) (_peak, _peakAt) = (shown, time);
+        if (Math.Abs(shown - _shown) < 0.002 && shown != 0 || shown == 0 && _shown == 0 && _peak == 0) { _shown = shown; return; }
+        _shown = shown;
+        Invalidate();
     }
 
     protected override void OnPaint(PaintEventArgs e)
     {
         var g = e.Graphics;
-        g.Clear(BackColor);
-        using var big = Ui.Sized(Font, 1.8f, FontStyle.Bold);
-        int x = this.Dpi(24), y = this.Dpi(16) + AutoScrollPosition.Y;
-        TextRenderer.DrawText(g, _title, big, new Point(x, y), Ui.Ink, TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix);
-        TextRenderer.DrawText(g, _text, Font, new Rectangle(x, y + this.Dpi(36), Width - 2 * x, this.Dpi(24)), Ui.Soft, Ui.OneLine | TextFormatFlags.NoPadding);
+        g.Clear(Parent?.BackColor ?? Ui.Card);
+        int gap = this.Dpi(3), w = this.Dpi(7), high = this.Dpi(16), y = (Height - high) / 2, count = Math.Max(1, (Width + gap) / (w + gap));
+        for (int i = 0; i < count; i++)
+        {
+            double at = (i + 0.5) / count;
+            var on = at > 0.93 ? Ui.Dot : at > 0.8 ? Ui.Editor : Ui.On; // red: too loud, the voice would crack
+            bool lit = at <= _shown, mark = !lit && _peak > 0.02 && i == (int)(_peak * count);
+            using var fill = new SolidBrush(lit || mark ? on : Ui.Edge);
+            g.FillRectangle(fill, i * (w + gap), y, w, high);
+        }
     }
 }
 
