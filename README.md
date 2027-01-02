@@ -1,6 +1,6 @@
 # ApnaRecorder — free HD screen recorder for Windows
 
-Current version: **0.8.2**
+Current version: **0.8.3**
 
 A professional, lightweight screen recorder for Windows 10/11 that is
 **completely free and open source**: no licence key, no subscription, no
@@ -84,6 +84,7 @@ not built yet.
 | A capture that is dead is ended and started again in a way that works on this PC; if nothing works, the recording stops, is saved and says so | v0.8.0 |
 | Saving shows percent and time left, then "Video saved" with Play, Edit, Open video folder; level bars for microphone and PC sound; a webcam that freezes is opened again by itself; faster saving | v0.8.1 |
 | The webcam is in the video exactly once, also in zoomed parts; side panel and drawing tools stay in front of every program on all monitors; the two switches are kept and only decide what is saved; pages scroll without jitter | v0.8.2 |
+| The webcam is in the video exactly where its live window is, also when it is moved while recording; a custom area gets a frame and the rest of the screen is darker; a busy PC no longer ends with the slowest way to capture; less work for small PCs; smooth scrolling | v0.8.3 |
 | Editor: save a project and go on later, more video lanes, blur that follows a moving thing, keyframes, green screen, automatic captions, silence removal, speed ramps | Roadmap |
 | Keyboard keystroke display | Considered only as an opt-in tutorial aid; passwords/sensitive input are never recorded |
 
