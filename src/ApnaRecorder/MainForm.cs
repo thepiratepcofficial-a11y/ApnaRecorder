@@ -56,8 +56,8 @@ public sealed partial class MainForm : Form
     private readonly Toggle _shotCopy = new() { Text = "Also copy it", Hint = "Ready to paste with Ctrl+V", Checked = true };
     private readonly FlatButton _shotOpen = new() { Text = "Screenshot folder", Icon = "folder" };
     private string _shotFolder = Screenshot.DefaultFolder;
-    private readonly Toggle _panelsInShot = new() { Text = "Show them in screenshots", Checked = true };
-    private readonly Toggle _panelsInVideo = new() { Text = "Show them in the video" };
+    private readonly Toggle _panelsInShot = new() { Text = "Show them in screenshots", Hint = "On: also in the picture.  Off: only your screen", Checked = true };
+    private readonly Toggle _panelsInVideo = new() { Text = "Show them in the video", Hint = "On: also in the video.  Off: only you see them" };
     private readonly Label _panelsText = Plain();
     private bool _shooting;
 
@@ -110,7 +110,7 @@ public sealed partial class MainForm : Form
     private NotePanel? _note;
     private bool _showCamera = true; // live webcam picture on the screen while recording
 
-    /// <summary>Version from ApnaRecorder.csproj, e.g. 0.8.1.</summary>
+    /// <summary>Version from ApnaRecorder.csproj, e.g. 0.8.2.</summary>
     public static readonly string Version = Application.ProductVersion.Split('+')[0];
     private DateTime _lastZoomRecenterUtc = DateTime.MinValue;
     private readonly System.Windows.Forms.Timer _deviceTimer = new() { Interval = 1200 }; // waits until Windows has finished connecting a device
@@ -176,6 +176,7 @@ public sealed partial class MainForm : Form
             menu.Show(_shotOpen, 0, _shotOpen.Height);
         };
         _panelsInShot.CheckedChanged += (_, _) => ShowPanelsText();
+        FloatingPanel.ShowInVideo(_panelsInVideo.Checked); // the saved choice was loaded above
         _panelsInVideo.CheckedChanged += (_, _) => { FloatingPanel.ShowInVideo(_panelsInVideo.Checked); ShowPanelsText(); };
         ShowPanelsText();
         _detect.Click += async (_, _) => await DetectDevicesAsync();
@@ -871,9 +872,9 @@ public sealed partial class MainForm : Form
     }
 
     private void ShowPanelsText() => _panelsText.Text =
-        (_panelsInShot.Checked ? "Screenshot: SHOWS them, as you see them on the screen." : "Screenshot: HIDES them, only your screen.") + Environment.NewLine +
-        (_panelsInVideo.Checked ? "Video: SHOWS them. The webcam is there twice if you move its window. The countdown ends before the video begins."
-            : "Video: HIDES them, only your screen and your webcam picture.");
+        "While you record you always see them on your screen. The two switches only decide what is saved:" + Environment.NewLine +
+        (_panelsInShot.Checked ? "Screenshots: WITH the panels and the webcam window." : "Screenshots: WITHOUT them.") + Environment.NewLine +
+        (_panelsInVideo.Checked ? "Video: WITH the panels." : "Video: WITHOUT the panels.") + " Your drawings and your webcam are always in the video, the webcam once.";
 
     private void ShowNote(string text, int milliseconds)
     {
@@ -966,6 +967,7 @@ public sealed partial class MainForm : Form
         if (!_pauseBusy) _bar?.SetTimer(t, _engine.IsPaused);
         ShowCameraState(_engine);
         _bar?.SetLevels(_engine.MicLevel, _engine.SystemLevel);
+        if (++_ticks % 5 == 0) FloatingPanel.KeepInFront();
         if (_engine.IsRecording && !_busy && _recorded is { } recorded && (_bar == null || _bar.IsDisposed || !_bar.Visible)) ShowOverlayBar(recorded); // it has to be there
         // Pictures come but the window does not show them: a new window does.
         if (_cameraWindow is { IsStuck: true })
@@ -993,6 +995,8 @@ public sealed partial class MainForm : Form
     // --------------------------------------------------------------- history
 
     private int _historyNumber;
+
+    private int _ticks;
 
     private async void RefreshHistory()
     {
@@ -1288,6 +1292,13 @@ public sealed partial class MainForm : Form
         window.FirstPicture += () =>
         {
             if (_cameraWindow != window || window.IsDisposed) return;
+            if (window.WouldBeRecorded)
+            {
+                // Else the webcam is in the video twice.
+                Diary.Add("This Windows cannot leave the live webcam window out of the video, so the window is not shown");
+                BeginInvoke(() => { if (_cameraWindow == window) ShowCameraWindow(false); });
+                return;
+            }
             if (_drawing != null) window.Owner = _drawing; // above the drawing
             window.Show();
             window.Raise();
