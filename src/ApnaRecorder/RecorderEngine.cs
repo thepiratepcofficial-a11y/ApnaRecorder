@@ -560,6 +560,7 @@ public sealed class RecorderEngine : IDisposable
 
     /// <summary>How long the last <see cref="StopAsync"/> took.</summary>
     public TimeSpan SavingTime { get; private set; }
+    public TimeSpan VideoLength { get; private set; }
 
     /// <summary>Stops, adds zooms, mixes audio, joins segments. Returns the final MP4 path.</summary>
     public async Task<string> StopAsync(Action<string>? status = null)
@@ -606,32 +607,73 @@ public sealed class RecorderEngine : IDisposable
             foreach (var segment in _segments) files.Add(await work(segment, files.Count));
             return files;
         }
-        if (oneStep) status?.Invoke("Mixing audio...");
-        var pictures = TimedAsync("zoom", () => AllAsync((segment, _) => AddZoomsAsync(segment, status)));
-        var sounds = hasSound && !oneStep ? TimedAsync("sound", () => AllAsync(MuxSegmentAsync)) : null;
+        double length = _segments.Sum(x => x.Duration.TotalSeconds);
+        var clock = new SaveClock(state => Saving?.Invoke(state));
+        var zoomWork = clock.Add("Making the zoom", "zoom", 0.25, _segments.Sum(ZoomedSeconds));
+        var soundWork = clock.Add("Cleaning and mixing the sound", "sound", 0.1, hasSound ? length : 0);
+        var joinWork = clock.Add("Writing the video", "join", 0.02, oneStep ? 0 : length, after: true);
+        var pictures = TimedAsync("zoom", async () =>
+        {
+            zoomWork.Begin();
+            var files = new List<ZoomRenderer.Part>();
+            double before = 0;
+            foreach (var segment in _segments)
+            {
+                double own = ZoomedSeconds(segment);
+                files.AddRange(await AddZoomsAsync(segment, part => zoomWork.At(before + part * own)));
+                before += own;
+            }
+            zoomWork.End();
+            return files;
+        });
+        var sounds = hasSound && !oneStep ? TimedAsync("sound", async () =>
+        {
+            soundWork.Begin();
+            var files = await AllAsync((segment, i) => MuxSegmentAsync(segment, i, Before(segment)));
+            soundWork.End();
+            return files;
+        }) : null;
+        Action<double> Before(Segment segment) { double before = _segments.TakeWhile(x => x != segment).Sum(x => x.Duration.TotalSeconds); return sec => soundWork.At(before + sec); }
         try { await Task.WhenAll(new Task[] { pictures }.Concat(sounds != null ? new Task[] { sounds } : Array.Empty<Task>())); }
         catch (Exception ex) when (ex is not InvalidOperationException) { throw new InvalidOperationException("The video could not be finished. " + ex.Message + "\n\nYour parts are safe in:\n" + _sessionFolder, ex); }
 
         // 2) Put together. The pictures are only copied.
-        if (!hasSound && _segments.Count == 1) File.Move(pictures.Result[0], finalPath);
-        else if (oneStep) await TimedAsync("sound", async () => { File.Move(await MuxSegmentAsync(_segments[0], 0), finalPath); return 0; });
+        if (!hasSound && pictures.Result.Count == 1) File.Move(pictures.Result[0].File, finalPath);
+        else if (oneStep)
+        {
+            soundWork.Begin();
+            await TimedAsync("sound", async () => { File.Move(await MuxSegmentAsync(_segments[0], 0, soundWork.At), finalPath); return 0; });
+            soundWork.End();
+        }
         else
         {
-            status?.Invoke(_segments.Count > 1 ? "Joining parts..." : "Finishing...");
-            await TimedAsync("put together", async () => { await JoinAsync(pictures.Result, sounds?.Result, finalPath); return 0; });
+            joinWork.Begin();
+            await TimedAsync("put together", async () => { await JoinAsync(pictures.Result, sounds?.Result, finalPath, joinWork.At); return 0; });
+            joinWork.End();
         }
 
         try { Directory.Delete(_sessionFolder!, recursive: true); } catch { /* leave temp behind */ }
         SavingTime = saving.Elapsed;
+        VideoLength = TimeSpan.FromSeconds(length);
         Ffmpeg.HoldExports = false;
         Report($"  everything: {SavingTime.TotalSeconds:0.0} s, {new FileInfo(finalPath).Length / 1048576.0:0.0} MB");
         SaveReport();
         return finalPath;
     }
 
-    private async Task<string> AddZoomsAsync(Segment segment, Action<string>? status)
+    /// <summary>How far the saving is. Comes on another thread, several times a second.</summary>
+    public event Action<SaveState>? Saving;
+
+    private double ZoomedSeconds(Segment segment)
     {
-        if (_zoomEvents.Count == 0) return segment.VideoPath;
+        if (_zoomEvents.Count == 0) return 0;
+        var (s, start, steps) = Zooms(segment);
+        var (w, h) = CaptureCommand.TargetSize(s);
+        return ZoomRenderer.ZoomedRanges(start, steps, new RectangleF(0, 0, w, h), segment.Duration.TotalSeconds).Sum(r => r.End - r.Start);
+    }
+
+    private (RecordingSettings, RectangleF Start, List<ZoomStep> Steps) Zooms(Segment segment)
+    {
         var s = _settings!.Clone();
         s.Fps = segment.Fps;
         var (w, h) = CaptureCommand.TargetSize(s);
@@ -647,6 +689,14 @@ public sealed class RecorderEngine : IDisposable
             if (at <= 0) start = InVideo(zoom.Area); // happened in an earlier segment
             else if (at < segment.Duration.TotalSeconds) steps.Add(new ZoomStep(at, InVideo(zoom.Area)));
         }
+        return (s, start, steps);
+    }
+
+    private async Task<List<ZoomRenderer.Part>> AddZoomsAsync(Segment segment, Action<double> progress)
+    {
+        var untouched = new List<ZoomRenderer.Part> { new(segment.VideoPath, segment.Duration.TotalSeconds) };
+        if (_zoomEvents.Count == 0) return untouched;
+        var (s, start, steps) = Zooms(segment);
         // The webcam pictures end a moment before the part does, and the last one stays.
         var visible = segment.Camera?.Visible.Select(v => v.To > segment.Duration.TotalSeconds - 1 ? (v.From, v.To + 2) : v).ToList();
         try
@@ -654,12 +704,12 @@ public sealed class RecorderEngine : IDisposable
             return await ZoomRenderer.RenderAsync(_ffmpegPath, segment.VideoPath, _sessionFolder!,
                 segment.Duration.TotalSeconds, start, steps, s, segment.Method,
                 segment.Camera != null ? CaptureCommand.WebcamBox(s) : null, visible,
-                part => status?.Invoke($"Making zoom smooth... {part * 100:0}%"));
+                progress, Report);
         }
         catch (Exception ex)
         {
             Warning = "The zoom could not be added, so the video was saved without it. " + Tail(ex.Message);
-            return segment.VideoPath;
+            return untouched;
         }
     }
 
@@ -1114,6 +1164,7 @@ public sealed class RecorderEngine : IDisposable
         {
             if (segment.VideoSeconds > 0) _mixedWebcam = true;
             if (pipe.TimesLate > 0) Report($"  The recording was too busy for the webcam pictures {pipe.TimesLate} time(s), at most {pipe.MostLate:0.0} s; the old ones were left out, the webcam stayed in the video.");
+            if (pipe.Longest.Seconds > 1) Report($"  Longest time without a new webcam picture in the video: {pipe.Longest.Seconds:0.0} s, until {TimeSpan.FromSeconds(pipe.Longest.Until):mm\\:ss} of this part");
             pipe.Dispose();
         }
     }
@@ -1161,22 +1212,24 @@ public sealed class RecorderEngine : IDisposable
     /// Copies the pictures of all parts one after the other and adds the sound. The sound is joined before it is encoded: each encoded
     /// piece begins with about 20 ms of silence, and after some parts that could be heard.
     /// </summary>
-    private async Task JoinAsync(List<string> pictures, List<string>? sounds, string output)
+    private async Task JoinAsync(List<ZoomRenderer.Part> pictures, List<string>? sounds, string output, Action<double> progress)
     {
-        string List(string name, List<string> files)
+        string List(string name, List<ZoomRenderer.Part> files)
         {
             // The length is given for each part: its picture may end before its sound, and then the last picture has to stay.
             var path = Path.Combine(_sessionFolder!, name);
-            File.WriteAllLines(path, files.SelectMany((p, i) => new[]
+            File.WriteAllLines(path, files.SelectMany(p => new[]
             {
-                $"file '{p.Replace("'", "'\\''")}'",
-                string.Create(CultureInfo.InvariantCulture, $"duration {_segments[i].Duration.TotalSeconds:0.######}")
+                $"file '{p.File.Replace("'", "'\\''")}'",
+                string.Create(CultureInfo.InvariantCulture, $"duration {p.Seconds:0.######}")
             }).Prepend("ffconcat version 1.0"));
             return $"-f concat -safe 0 -i {Ffmpeg.Quote(path)} ";
         }
-        var args = "-hide_banner -loglevel error -y " + List("pictures.txt", pictures) + (sounds != null ? List("sounds.txt", sounds) : "") +
-                   "-map 0:v -c:v copy " + (sounds != null ? "-map 1:a " + SoundCodec : "") + $"-movflags +faststart {Ffmpeg.Quote(output)}";
-        var (exit, log) = await Ffmpeg.RunAsync(_ffmpegPath, args, TimeSpan.FromHours(6));
+        var args = "-hide_banner -loglevel error -nostats -progress pipe:1 -y " + List("pictures.txt", pictures) +
+                   // One part: its sound is encoded already, at the same time as the zoom was made.
+                   (sounds is { Count: 1 } ? $"-i {Ffmpeg.Quote(sounds[0])} " : sounds != null ? List("sounds.txt", sounds.Select((x, i) => new ZoomRenderer.Part(x, _segments[i].Duration.TotalSeconds)).ToList()) : "") +
+                   "-map 0:v -c:v copy " + (sounds != null ? "-map 1:a " + (sounds.Count == 1 ? "-c:a copy " : SoundCodec) : "") + $"-movflags +faststart {Ffmpeg.Quote(output)}";
+        var (exit, log) = await Ffmpeg.RunAsync(_ffmpegPath, args, TimeSpan.FromHours(6), default, progress);
         if (exit != 0 || !File.Exists(output))
             throw new InvalidOperationException("Joining the parts failed. Your parts are safe in:\n" + _sessionFolder + "\n\n" + Tail(log));
     }
@@ -1186,17 +1239,18 @@ public sealed class RecorderEngine : IDisposable
     /// <summary>
     /// The sound of a part, as long as the part. For a recording of one part without zoom the finished video is made in the same step.
     /// </summary>
-    private async Task<string> MuxSegmentAsync(Segment segment, int index)
+    private async Task<string> MuxSegmentAsync(Segment segment, int index, Action<double> progress)
     {
         var s = _settings!;
-        bool whole = _segments.Count == 1 && _zoomEvents.Count == 0;
+        bool whole = _segments.Count == 1 && _zoomEvents.Count == 0, alone = _segments.Count == 1;
         bool hasMic = segment.MicPath != null && File.Exists(segment.MicPath);
         bool hasSystem = segment.SystemPath != null && File.Exists(segment.SystemPath);
 
-        var output = Path.Combine(_sessionFolder!, $"segment{index}-{(whole ? "final.mp4" : "sound.wav")}");
-        var sb = new StringBuilder("-hide_banner -loglevel error -y ");
+        var output = Path.Combine(_sessionFolder!, $"segment{index}-{(whole ? "final.mp4" : alone ? "sound.m4a" : "sound.wav")}");
+        string cleaned = hasMic && s.ClearVoice ? await VoiceCleaner.CleanAsync(_ffmpegPath, segment.MicPath!, segment.Duration.TotalSeconds, _sessionFolder!, part => progress(part * segment.Duration.TotalSeconds * 0.6)) : "";
+        var sb = new StringBuilder("-hide_banner -loglevel error -nostats -progress pipe:1 -y ");
         sb.Append($"-i {Ffmpeg.Quote(segment.VideoPath)} "); // for a sound file only its place in the list counts
-        if (hasMic) sb.Append($"-i {Ffmpeg.Quote(segment.MicPath!)} ");
+        if (hasMic) sb.Append(cleaned.Length > 0 ? cleaned : $"-i {Ffmpeg.Quote(segment.MicPath!)} ");
         if (hasSystem) sb.Append($"-i {Ffmpeg.Quote(segment.SystemPath!)} ");
 
         var filters = new List<string>();
@@ -1205,7 +1259,7 @@ public sealed class RecorderEngine : IDisposable
         if (hasMic)
         {
             filters.Add(AudioFilter(inputIndex++, s.MicrophoneVolume, (segment.MicStartedUtc - segment.VideoStartUtc).TotalSeconds, "mic",
-                s.ClearVoice ? VoiceCleaner.Prepare(_sessionFolder!) : ""));
+                !s.ClearVoice ? "" : cleaned.Length > 0 ? VoiceCleaner.Shape : VoiceCleaner.Prepare(_sessionFolder!)));
             labels.Add("[mic]");
         }
         if (hasSystem)
@@ -1228,15 +1282,16 @@ public sealed class RecorderEngine : IDisposable
             filters.Add($"{labels[0]}{pad}[aout]");
 
         sb.Append($"-filter_complex \"{string.Join(";", filters)}\" ");
-        sb.Append((whole ? "-map 0:v -c:v copy " : "") + "-map \"[aout]\" " + (whole ? SoundCodec + "-movflags +faststart " : "-c:a pcm_s16le -ar 48000 -ac 2 -rf64 auto "));
+        sb.Append((whole ? "-map 0:v -c:v copy " : "") + "-map \"[aout]\" " + (whole ? SoundCodec + "-movflags +faststart " : alone ? SoundCodec : "-c:a pcm_s16le -ar 48000 -ac 2 -rf64 auto "));
         sb.Append(CultureInfo.InvariantCulture, $"-t {segment.Duration.TotalSeconds:0.######} {Ffmpeg.Quote(output)}");
 
-        var (exit, log) = await Ffmpeg.RunAsync(_ffmpegPath, sb.ToString(), TimeSpan.FromHours(6), folder: _sessionFolder);
+        var (exit, log) = await Ffmpeg.RunAsync(_ffmpegPath, sb.ToString(), TimeSpan.FromHours(6), default,
+            sec => progress(cleaned.Length > 0 ? segment.Duration.TotalSeconds * 0.6 + sec * 0.4 : sec), _sessionFolder);
         if ((exit != 0 || !File.Exists(output)) && s.ClearVoice && hasMic)
         {
             Warning = "The voice could not be cleaned, so it was saved as it was recorded.";
             s.ClearVoice = false;
-            return await MuxSegmentAsync(segment, index);
+            return await MuxSegmentAsync(segment, index, progress);
         }
         if (exit != 0 || !File.Exists(output))
             throw new InvalidOperationException("Mixing audio failed. Video parts are safe in:\n" +
@@ -1266,5 +1321,80 @@ public sealed class RecorderEngine : IDisposable
         Ffmpeg.HoldExports = false;
         AbortCurrent();
         StopCamera();
+    }
+}
+
+/// <summary>How far the saving is.</summary>
+/// <param name="Part">0 to 1, never goes back.</param>
+/// <param name="SecondsLeft">Negative while nobody can know it.</param>
+public sealed record SaveState(double Part, double SecondsLeft, string Step);
+
+/// <summary>
+/// One number for several works that run side by side and one after the other. Each work learns from its own speed how long it still needs, and the
+/// PC remembers that speed for the beginning of the next time.
+/// </summary>
+internal sealed class SaveClock
+{
+    private readonly Action<SaveState> _tell;
+    private readonly Stopwatch _watch = Stopwatch.StartNew();
+    private readonly List<Work> _works = new();
+    private double _shown;
+    private long _toldAt = -1000;
+
+    public SaveClock(Action<SaveState> tell) => _tell = tell;
+
+    public sealed class Work
+    {
+        public required SaveClock Clock;
+        public required string Name, Key;
+        public required double Amount, Speed; // seconds of video / seconds of work for one of them
+        public bool After;
+        private double _begun = -1, _done;
+        private bool _ended;
+
+        public double Left
+        {
+            get
+            {
+                if (Amount <= 0 || _ended) return 0;
+                double needed = Amount * Speed, ran = _begun < 0 ? 0 : Clock._watch.Elapsed.TotalSeconds - _begun, part = Math.Min(1, _done / Amount);
+                // The real speed counts more and more; after a tenth only that one.
+                if (part > 0) needed += (ran / part - needed) * Math.Min(1, part * 10);
+                return Math.Max(0, needed - ran);
+            }
+        }
+
+        public void Begin() { _begun = Clock._watch.Elapsed.TotalSeconds; Clock.Tell(); }
+        public void At(double seconds) { if (seconds > _done) _done = seconds; Clock.Tell(); }
+        public void End()
+        {
+            if (Amount > 5) StartCache.Set("speed", Key, ((Clock._watch.Elapsed.TotalSeconds - _begun) / Amount).ToString("0.####", CultureInfo.InvariantCulture));
+            _ended = true;
+            Clock.Tell();
+        }
+    }
+
+    /// <param name="after">Begins when the others are finished.</param>
+    public Work Add(string name, string key, double speed, double amount, bool after = false)
+    {
+        if (double.TryParse(StartCache.Get("speed", key), NumberStyles.Float, CultureInfo.InvariantCulture, out var known) && known > 0) speed = known;
+        var work = new Work { Clock = this, Name = name, Key = key, Speed = speed, Amount = amount, After = after };
+        _works.Add(work);
+        return work;
+    }
+
+    private void Tell()
+    {
+        SaveState state;
+        lock (_works)
+        {
+            if (_watch.ElapsedMilliseconds - _toldAt < 150) return;
+            _toldAt = _watch.ElapsedMilliseconds;
+            var longest = _works.Where(w => !w.After).MaxBy(w => w.Left);
+            double side = longest?.Left ?? 0, left = side + _works.Where(w => w.After).Sum(w => w.Left), ran = _watch.Elapsed.TotalSeconds;
+            _shown = Math.Max(_shown, Math.Min(0.99, ran / Math.Max(0.1, ran + left)));
+            state = new SaveState(_shown, ran < 1.5 ? -1 : left, side > 0 ? longest!.Name : _works.Find(w => w.After)?.Name ?? "");
+        }
+        _tell(state);
     }
 }
