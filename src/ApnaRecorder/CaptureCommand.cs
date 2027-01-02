@@ -13,6 +13,7 @@ public enum CaptureMethod
     GpuDirect,   // Desktop Duplication -> GPU scale/convert -> encoder, nothing touches the CPU
     GpuCopy,     // same, but the small NV12 picture is copied once (Quick Sync needs this)
     WgcCopy,     // Windows.Graphics.Capture instead of Desktop Duplication (Windows 11, single windows)
+    WgcConvert,  // the same capture, but converted on the CPU: for graphics chips that cannot convert (Intel HD 520)
     CpuConvert,  // full BGRA picture is copied and converted on the CPU
     Gdi          // old GDI capture, works everywhere, heaviest
 }
@@ -35,6 +36,7 @@ public static class CaptureCommand
         CaptureMethod.GpuDirect => "GPU only (fastest)",
         CaptureMethod.GpuCopy => "GPU capture and colour conversion",
         CaptureMethod.WgcCopy => "Windows Graphics Capture (GPU)",
+        CaptureMethod.WgcConvert => "Windows Graphics Capture, CPU conversion",
         CaptureMethod.CpuConvert => "GPU capture, CPU conversion (heavier)",
         CaptureMethod.Gdi => "GDI capture (slowest)",
         _ => "automatic"
@@ -66,6 +68,8 @@ public static class CaptureCommand
             list.Add(CaptureMethod.GpuCopy);
         }
         if (windowsCapture && !list.Contains(CaptureMethod.WgcCopy)) list.Add(CaptureMethod.WgcCopy);
+        // Only the copy and the colours are left to the processor. Still much lighter than GDI, which has to ask Windows for every picture.
+        if (windowsCapture) list.Add(CaptureMethod.WgcConvert);
         if (oneMonitor && s.MonitorIndex >= 0 && !avoidDuplication) list.Add(CaptureMethod.CpuConvert);
         list.Add(CaptureMethod.Gdi);
         return list;
@@ -76,7 +80,7 @@ public static class CaptureCommand
     {
         var (w, h) = TargetSize(s);
         string pix = Ffmpeg.InputPixelFormat(s.Encoder!);
-        var sb = new StringBuilder("-hide_banner -loglevel error -nostats -progress pipe:1 -y ");
+        var sb = new StringBuilder("-hide_banner -loglevel error -nostats -progress pipe:1 -stats_period 0.2 -y "); // also how often it looks for commands
         bool webcam = s.WebcamEnabled && s.WebcamPipeName != null;
         string gpuConvert = $"scale_d3d11=width={w}:height={h}:format=nv12";
         // Same size and the PC is too slow: taking one colour for each 2x2 pixels instead of their mean saves a third of this work.
@@ -90,6 +94,7 @@ public static class CaptureCommand
             CaptureMethod.GpuCopy => ($"{gpuConvert},hwdownload,format=nv12,", $"{GpuColour},format={pix}"),
             // Windows delivers frames at the monitor rate; keep only the ones we need before converting.
             CaptureMethod.WgcCopy => ($"fps={s.Fps},{gpuConvert},hwdownload,format=nv12,", $"{GpuColour},format={pix}"),
+            CaptureMethod.WgcConvert => ($"fps={s.Fps},hwdownload,format=bgra,", cpuConvert),
             CaptureMethod.CpuConvert => ("hwdownload,format=bgra,", cpuConvert),
             _ => ("", cpuConvert)
         };
@@ -173,6 +178,7 @@ public static class CaptureCommand
                 break;
 
             case CaptureMethod.WgcCopy:
+            case CaptureMethod.WgcConvert:
                 if (s.Kind == CaptureKind.Window)
                 {
                     // Keeps working when the window is resized: it is fitted into the first size.
@@ -187,6 +193,8 @@ public static class CaptureCommand
                     int right = Math.Max(0, s.MonitorBounds.Width - left - areaW), bottom = Math.Max(0, s.MonitorBounds.Height - top - areaH);
                     sb.Append(inv, $":crop_left={left}:crop_top={top}:crop_right={right}:crop_bottom={bottom}:width={areaW}:height={areaH}");
                 }
+                else if (method == CaptureMethod.WgcConvert && w < s.SourceSize.Width)
+                    sb.Append(inv, $":width={w}:height={h}:resize_mode=scale"); // made smaller by the graphics chip, so less has to be copied
                 sb.Append(sourceFilter).Append("\" ");
                 break;
 
@@ -213,14 +221,17 @@ public static class CaptureCommand
         return (Even(w), Even(h));
     }
 
-    /// <summary>Webcam picture position inside the video: bottom right corner. Small = a tenth of the width, medium = a seventh.</summary>
+    /// <summary>Webcam picture inside the video, always completely visible. Small = a tenth of the width, medium = a seventh.</summary>
     public static Rectangle WebcamBox(RecordingSettings s)
     {
         var (w, h) = TargetSize(s);
         int camW = Math.Min(Even(s.WebcamMedium ? Math.Clamp(w / 7, 200, 540) : Math.Clamp(w / 10, 144, 384)), Even(w));
         int camH = Math.Min(Even(camW * 9 / 16), Even(h));
         if (s.WebcamLook.IsEqualSided) camW = camH = Math.Min(Even(camW * 3 / 4), Even(h)); // about as much area as the wide picture
-        return new Rectangle(Even(Math.Max(0, w - camW - 16)), Even(Math.Max(0, h - camH - 16)), camW, camH);
+        int freeW = Math.Max(0, w - camW), freeH = Math.Max(0, h - camH);
+        static int At(float part, int free) => (int)Math.Round(Math.Clamp(part, 0, 1) * free / 2) * 2;
+        return s.WebcamPlace is { } p ? new Rectangle(At(p.X, freeW), At(p.Y, freeH), camW, camH)
+            : new Rectangle(Even(Math.Max(0, freeW - 16)), Even(Math.Max(0, freeH - 16)), camW, camH);
     }
 
     public static int Even(int v) => v <= 0 ? 0 : Math.Max(2, v - v % 2);
