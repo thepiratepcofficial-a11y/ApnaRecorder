@@ -61,7 +61,7 @@ public sealed partial class MainForm
         var kinds = new CardPanel("", plain: true).Row(new PickCard(_shotKind, 0, "mon", "Full screen", "Everything you see"), new PickCard(_shotKind, 1, "area", "Area", "Draw a box"),
             new PickCard(_shotKind, 2, "win", "Window", "Click one window"));
         var shot = new CardPanel("Take it").Row(Named("When", _shotDelay)).Row(_shotCopy).Row(_shot, _shotOpen);
-        var panels = new CardPanel("Side panel, drawing tools, webcam window").Row(_panelsInShot).Row(_panelsInVideo).Row(_panelsText);
+        var panels = new CardPanel("Side panel and drawing tools").Row(_panelsInShot).Row(_panelsInVideo).Row(_panelsText);
         _pages[3].Add(kinds).Add(shot, panels);
 
         _videosCard.Row(_noVideos).Row(_history).Row(_openFolder, _editOther);
