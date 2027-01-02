@@ -193,8 +193,18 @@ public static class ZoomRenderer
                 mask = $"-f rawvideo -pixel_format gray -video_size {c.Width}x{c.Height} -framerate {s.Fps} -i {Ffmpeg.Quote(file)} ";
                 cut = ",format=yuva420p[whole];[whole][1:v]alphamerge";
             }
-            graph.Append($",split[full][camsrc];[camsrc]crop={c.Width}:{c.Height}:{c.X}:{c.Y}{cut}[cam];[full]{zoom}[z];[z][cam]overlay={c.X}:{c.Y}" +
-                         $":enable='{EnableDuring(shown, piece.Start)}'");
+            // The webcam is already in the recorded picture. It is cut out for its fixed place, and its old place is filled with the colours beside it,
+            // or the zoom would show it a second time, larger and behind the first.
+            string enable = EnableDuring(shown, piece.Start);
+            const int Rim = 4; // the encoder smears its edge a little
+            int left = Math.Max(0, c.X - Rim), top = Math.Max(0, c.Y - Rim), wide = Math.Min(w - left, c.Width + 2 * Rim), high = Math.Min(h - top, c.Height + 2 * Rim);
+            int strip = Math.Min(32, left >= 32 ? 32 : Math.Max(0, w - left - wide)) / 2 * 2, from = left >= 32 ? left - strip : left + wide;
+            if (strip >= 8)
+                graph.Append($",split=3[base][beside][camsrc];[beside]crop={strip}:{high}:{from}:{top},scale=8:{high}:flags=area,scale={wide}:{high}:flags=bilinear[fill];" +
+                             $"[base][fill]overlay={left}:{top}:enable='{enable}'[full];");
+            else graph.Append(",split[full][camsrc];");
+            graph.Append($"[camsrc]crop={c.Width}:{c.Height}:{c.X}:{c.Y}{cut}[cam];[full]{zoom}[z];[z][cam]overlay={c.X}:{c.Y}" +
+                         $":enable='{enable}'");
         }
         else
             graph.Append("," + zoom);
