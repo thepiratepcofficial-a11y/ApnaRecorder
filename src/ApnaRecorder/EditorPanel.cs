@@ -14,7 +14,7 @@ public static class EditorUi
     public static int TextWidth(string text, float points)
     {
         using var font = new Font("Segoe UI", points * 96 / 72, GraphicsUnit.Pixel);
-        return TextRenderer.MeasureText(text, font).Width;
+        return Ui.Wide(text, font);
     }
 
     public static FlatButton Button(string text, Action click, int width = 0, Color? back = null, string icon = "")
@@ -366,10 +366,10 @@ public sealed class EditorPanel : Panel
             Note("The voice keeps its normal height. For different speeds in one video: split it, then set each part.");
 
             Heading("Audio of this clip");
-            Buttons(("Extract audio (MP3, WAV, M4A)...", () => ExtractSound?.Invoke(_pick.Index)));
+            Buttons(("Save the audio as a file...", () => ExtractSound?.Invoke(_pick.Index)));
             var removing = Buttons(("Remove audio", () => Set(C with { Muted = !C.Muted })), ("Replace audio...", () => ReplaceSound?.Invoke(_pick.Index)));
             _refresh.Add(() => { var b = (FlatButton)removing.Controls[0]; b.Text = C.Muted ? "Put audio back" : "Remove audio"; b.Fill = C.Muted ? EditorUi.Accent : null; });
-            Note("Extract saves it as a file. Replace takes it away and puts another file there.");
+            Note("As a file: MP3, WAV or M4A. Replace takes it away and puts another file there.");
             Slider("Volume", 0, 2, 1, Percent, () => C.Volume, v => Set(C with { Volume = v }, "volume"));
             Slider("Fade in", 0, 5, 0, Sec, () => C.FadeIn, v => Set(C with { FadeIn = v }, "fadein"));
             Slider("Fade out", 0, 5, 0, Sec, () => C.FadeOut, v => Set(C with { FadeOut = v }, "fadeout"));
