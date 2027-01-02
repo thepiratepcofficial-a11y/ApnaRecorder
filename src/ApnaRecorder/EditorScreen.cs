@@ -31,7 +31,7 @@ public sealed class PreviewScreen : Control
     public PreviewScreen()
     {
         SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
-        BackColor = Color.FromArgb(14, 14, 17);
+        BackColor = EditorUi.Stage;
     }
 
     /// <summary>Place of the video inside this control, in real pixels.</summary>
@@ -154,7 +154,7 @@ public sealed class PreviewScreen : Control
         if (OnScreen.FirstOrDefault(o => o.Id == _selected) is not { } chosen) return;
         var frame = AreaOf(chosen);
         if (frame.IsEmpty) return;
-        using var pen = new Pen(Color.FromArgb(255, 190, 60), 2) { DashStyle = DashStyle.Dash };
+        using var pen = new Pen(EditorUi.Chosen, 2) { DashStyle = DashStyle.Dash };
         g.DrawRectangle(pen, frame.X, frame.Y, frame.Width, frame.Height);
         g.FillRectangle(Brushes.Orange, Corner(frame));
     }
