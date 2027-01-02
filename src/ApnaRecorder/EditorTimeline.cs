@@ -825,7 +825,7 @@ public sealed class TimelineView : Control
         {
             if (_shown.Clips[i].Transition == Transition.None || JoinNamed(i)) continue;
             string text = $"{LibraryPanel.NameOf(_shown.Clips[i].Transition)} {_shown.OverlapAt(i):0.0} s";
-            int w = TextRenderer.MeasureText(g, text, small, Size.Empty, TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix).Width + S(8);
+            int w = Ui.Wide(text, small, TextFormatFlags.NoPadding) + S(8);
             float middle = X(_shown.StartOf(i) + _shown.OverlapAt(i) / 2);
             var label = new RectangleF(Math.Clamp(middle - w / 2f, Begin, Math.Max(Begin, Width - w)), _videoTop + _videoHeight - S(15), w, S(15));
             if (middle < 0 || middle > Width || label.Left < labelsEnd) continue;
