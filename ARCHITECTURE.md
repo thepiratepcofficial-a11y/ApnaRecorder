@@ -20,6 +20,7 @@
 | GpuDirect | ddagrab → `scale_d3d11` (NV12) → encoder | NVENC, AMF, Media Foundation |
 | GpuCopy | ddagrab → `scale_d3d11` (NV12) → `hwdownload` → encoder | Intel Quick Sync, webcam overlay |
 | WgcCopy | gfxcapture → same as GpuCopy | single windows and fallback on Windows 11 |
+| WgcConvert | gfxcapture → `hwdownload` (BGRA) → `scale` → encoder | Windows 11 with a graphics chip that cannot convert (Intel HD 520) |
 | CpuConvert | ddagrab → `hwdownload` (BGRA) → `scale` → encoder | drivers without a video processor |
 | Gdi | gdigrab → `scale` → encoder | everything else |
 
@@ -111,6 +112,21 @@ no pixel work on the CPU.
 - The tests use the real mix with a webcam pipe (`ProbeCaptureAsync`). `Ffmpeg.Ways` is the order for this PC; a way that failed is left out for
   30 days (`StartCache` kind "bad"), "Check my PC" forgets that. "+plain" is the webcam mix without patch 0007.
 - `FindCaptureMethodAsync` tries every method twice and never remembers a slow one, so one failed test cannot slow down a whole day.
+
+### A busy PC is no broken PC (since v0.8.3)
+
+- Until v0.8.2 a way to capture that timed out once was left out for 30 days. On the owner's PC (HD 520) the tests ran while everything was slow (even an empty FFmpeg run took over 20 s), and the PC was left with GDI, the heaviest way.
+- Now `Ffmpeg.IsCalmAsync` first runs the smallest FFmpeg command and waits until that is quick. A timeout counts only on a calm PC and only after 4 times (`MarkLate`); an error still counts at once (`MarkBad`). A result from a busy PC is tested again in the background.
+- A start never waits longer than 4 s for tests (`RecorderEngine.FindMethodAsync`). Then it begins with GDI, and `ImproveAsync` looks for a lighter way during the recording and changes to it with `ReplaceAsync`. Tests during a recording never count a timeout.
+- `PcFit.Small` (4 threads or fewer): blur goes back to "As it is" once; chosen again it stays (`BlurAnyway`). Never do that in a running recording: the room would suddenly be seen.
+- PCs with 4 threads or fewer: FFmpeg has normal priority, GDI starts with 20 pictures per second, and the person in the webcam is looked for 9 times a second.
+
+### Place of the webcam
+
+- `RecordingSettings.WebcamPlace` (0 to 1 of the free space) is the only truth; `CaptureCommand.WebcamBox` and `CameraWindow` both use it.
+- Moved while recording: `RecorderEngine.PlaceWebcam` sends `C` commands to the running FFmpeg (`overlay`, x and y) for a moment 0.8 s ahead in time of the video. FFmpeg reads one command per 0.2 s (`-stats_period`), and both have to be there before that picture. `Segment.Boxes` has every place with its time, and `ZoomRenderer` needs them.
+- `CameraWindow` is a layered window. The camera thread hands the pictures to Windows itself (`UpdateLayeredWindow`), so the live picture goes on when the window thread is busy.
+- `AreaFrame`: windows beside the recorded area, never over it, so they cannot be in the video.
 
 ### A recording that watches itself (`RecorderEngine.WatchAsync`, `PcFit.cs`)
 
@@ -206,7 +222,7 @@ H.264 header (`Mp4File.AvcConfig`); if they do not, the whole segment is rendere
 - `MainForm.cs` has what the window does, `MainLayout.cs` how it looks. `Ui` has the light and dark colours, `EditorUi` those of the editor, which is always dark.
 - Width of a text: always `Ui.Wide`. `TextRenderer.MeasureText` with `EndEllipsis` and no size gives the width of the shortened text. Mono does not do that,
   real Windows Forms does, so test the layout there (any self-contained Windows Forms program has the runtime, it also runs under Wine).
-- Scrolling moves one panel and nothing else (`PagePanel.ScrollTo`): no `Arrange` while it moves, and `RedrawWindow` paints what came into view in the same step. The list of videos is as high as its rows, so the page is the only thing that scrolls.
+- While a page scrolls, one picture of it moves (`PagePanel.Moving`) and the real controls stay where they are; when it stands still they are put behind the picture, painted, and it goes away. Each control is a window of its own, and on a slow PC they were seen moving one after the other. The picture is painted with the same code through a buffer like theirs (`AsOnScreen`), so it is equal in every point. A new kind of control on a page has to work there too: `InvokePaint`, or an own `PaintAll` like `FlatCombo`.
 - The live webcam window (`CameraWindow`) is never recorded, whatever the switch says: FFmpeg already puts the webcam into the video. In zoomed parts `ZoomRenderer` fills the place of the recorded webcam with the colours beside it before it zooms, else the webcam is there a second time, larger.
 - `FloatingPanel.KeepInFront` (about once a second) puts the panels back in front when another program covers them. Windows that stay stronger, such as the start menu, are remembered and left alone. `DrawOverlay` covers all monitors.
 - `PagePanel` scrolls by itself. Do not use `AutoScroll` for pages: it scrolls sideways when a control is a little too wide, and when the focus moves.
