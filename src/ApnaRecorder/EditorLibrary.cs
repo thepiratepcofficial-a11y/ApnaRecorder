@@ -367,7 +367,7 @@ public sealed class LibraryPanel : Panel
         base.OnLayout(e);
         if (_pages.Count < 6) return;
         bool small = Width < this.Dpi(210);
-        int rail = this.Dpi(small ? 62 : 72), edge = this.Dpi(small ? 6 : 12), room = Width - rail - 2 * edge, y = this.Dpi(6);
+        int rail = this.Dpi(small ? 70 : 74), edge = this.Dpi(small ? 6 : 12), room = Width - rail - 2 * edge, y = this.Dpi(6);
         _rail.SetBounds(0, 0, rail, Height);
         int high = Math.Clamp((Height - 2 * y) / _pages.Count, this.Dpi(36), this.Dpi(56));
         foreach (var page in _pages) { page.Button.SetBounds(this.Dpi(3), y, rail - this.Dpi(6), high - this.Dpi(2)); y += high; }
