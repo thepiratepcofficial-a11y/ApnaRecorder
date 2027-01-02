@@ -44,6 +44,63 @@ public static class Mp4File
     }
 
     /// <summary>
+    /// True when two parts can be played one after the other with the header of the first. Besides the same bytes, two things may differ:
+    /// the notes for the player at the end (colours, speed, buffer) and the level, because neither is used to decode a picture.
+    /// </summary>
+    public static bool SameDecoding(byte[] a, byte[] b)
+    {
+        if (a.AsSpan().SequenceEqual(b)) return true;
+        try { return Essence(a) is { Length: > 0 } x && x == Essence(b); } catch { return false; }
+    }
+
+    private static string Essence(byte[] avcC)
+    {
+        // "avcC", version, profile, compatibility, level, size of lengths, number of SPS, length, SPS, number of PPS, length, PPS
+        int at = 4 + 4;
+        int lengths = avcC[at++] & 3, count = avcC[at++] & 31, size = avcC[at] << 8 | avcC[at + 1];
+        if (count != 1) return "";
+        var sps = avcC.AsSpan(at + 2, size).ToArray();
+        at += 2 + size;
+        if (avcC[at++] != 1) return "";
+        size = avcC[at] << 8 | avcC[at + 1];
+        var pps = Convert.ToHexString(avcC, at + 2, size);
+
+        var bytes = new List<byte>();
+        for (int i = 0; i < sps.Length; i++) if (i < 2 || sps[i] != 3 || sps[i - 1] != 0 || sps[i - 2] != 0) bytes.Add(sps[i]);
+        int bit = 8; // after the type
+        int Bit() { int v = bytes[bit >> 3] >> (7 - (bit & 7)) & 1; bit++; return v; }
+        int Bits(int n) { int v = 0; while (n-- > 0) v = v << 1 | Bit(); return v; }
+        int Number() { int zeros = 0; while (Bit() == 0) if (++zeros > 31) throw new InvalidDataException(); return (1 << zeros) - 1 + Bits(zeros); }
+        var all = new System.Text.StringBuilder();
+        void Add(int v) => all.Append(v).Append(' ');
+        int profile = Bits(8);
+        Add(profile);
+        Bits(16); // compatibility and level
+        Add(Number());
+        if (profile is 100 or 110 or 122 or 244)
+        {
+            int colours = Number();
+            Add(colours);
+            if (colours == 3) Add(Bit());
+            Add(Number()); Add(Number()); Add(Bit());
+            if (Bit() != 0) return ""; // own scaling tables: not from our encoders
+        }
+        Add(Number()); // frame numbers
+        int order = Number();
+        Add(order);
+        if (order == 0) Add(Number()); else if (order == 1) return "";
+        Add(Number()); Add(Bit()); Add(Number()); Add(Number()); // reference pictures, gaps, size
+        int frames = Bit();
+        Add(frames);
+        if (frames == 0) Add(Bit());
+        Add(Bit());
+        int cut = Bit();
+        Add(cut);
+        if (cut == 1) for (int i = 0; i < 4; i++) Add(Number());
+        return $"{lengths} {all}{pps}";
+    }
+
+    /// <summary>
     /// Numbers of the key frames, when the video has a steady frame rate, starts at zero and its pictures
     /// are stored in the order they are shown. Null for all other videos; those are calculated again.
     /// </summary>
