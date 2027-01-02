@@ -77,13 +77,17 @@ public sealed class CameraEffect
     /// <summary>A person was in the last picture.</summary>
     public bool PersonFound { get; private set; }
 
+    /// <summary>The last picture was made with the person of the one before.</summary>
+    public bool Kept { get; private set; }
+
     /// <summary>Forget the last person, for example after the effect was off.</summary>
     public void Reset() => _hasMask = false;
 
     /// <param name="picture">Blue, green, red, 255 for each pixel. Stays unchanged.</param>
-    public void Apply(byte[] picture, byte[] result, Size size, CameraLook look)
+    public void Apply(byte[] picture, byte[] result, Size size, CameraLook look, bool keepPerson = false)
     {
-        FindPerson(picture, size);
+        Kept = keepPerson && _hasMask && Problem == null;
+        if (!Kept) FindPerson(picture, size);
         if (look.Background == CameraBackground.Blur) BlurBackground(picture, size);
         Mix(picture, result, size, look);
     }
