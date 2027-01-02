@@ -7,7 +7,7 @@
 
 #define AppName "ApnaRecorder"
 #ifndef AppVersion
-  #define AppVersion "0.7.7"
+  #define AppVersion "0.8.0"
 #endif
 #define AppExe "ApnaRecorder.exe"
 #define AppUrl "https://github.com/thepiratepcofficial-a11y/ApnaRecorder"
