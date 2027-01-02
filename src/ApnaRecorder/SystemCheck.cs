@@ -123,7 +123,7 @@ public static class SystemCheck
             test.Quality = QualityPreset.Balanced;
             test.MaxHeight = 1080;
             test.Fps = 30;
-            Ffmpeg.ForgetCaptureMethods();
+            Ffmpeg.ForgetCaptureMethods(all: true);
             PcFit.Forget();
             var results = await SmoothnessTest.RunAsync(ffmpegPath, test, status);
             foreach (var r in results)
