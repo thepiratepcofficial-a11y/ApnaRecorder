@@ -8,7 +8,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <AssemblyName>ApnaRecorder</AssemblyName>
     <RootNamespace>ApnaRecorder</RootNamespace>
-    <Version>0.8.0</Version>
+    <Version>0.8.1</Version>
     <Product>ApnaRecorder</Product>
     <Company>ApnaRecorder contributors</Company>
     <Copyright>MIT licence, ApnaRecorder contributors</Copyright>
