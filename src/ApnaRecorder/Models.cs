@@ -47,6 +47,8 @@ public sealed class RecordingSettings
     public int Fps { get; set; } = 30;
     /// <summary>Set while recording when this PC is too slow: convert the colours in the cheapest way.</summary>
     public bool SaveWork { get; set; }
+    /// <summary>With a webcam: the plain FFmpeg inputs of v0.7.6, for a PC on which the better ones do not start. Found out by a test.</summary>
+    public bool PlainInputs { get; set; }
 
     /// <summary>0 = native resolution, otherwise scale down to at most this height (1080 / 720 / 480).</summary>
     public int MaxHeight { get; set; }
