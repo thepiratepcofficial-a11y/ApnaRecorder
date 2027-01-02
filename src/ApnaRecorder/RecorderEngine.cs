@@ -44,6 +44,7 @@ public sealed class RecorderEngine : IDisposable
         public long MovedAt = Environment.TickCount64;       // when it grew last
         public int Pictures, Repeated, Dropped;
         public bool Counted;                                 // by the pointer filter, exactly
+        public readonly StringBuilder Log = new();           // what FFmpeg said about this part
         public readonly Queue<long> Captured = new();        // clock of every 15th picture that came from the screen
 
         /// <summary>
@@ -137,8 +138,10 @@ public sealed class RecorderEngine : IDisposable
     {
         get
         {
+            if (_gaveUp) return _gaveUpAt; // nothing comes any more, so the clock stands still
             var time = _elapsedBeforeCurrentSegment;
             if (!IsRecording || IsPaused || _current is not { } c) return time;
+            if (c.FirstFrameUtc == null) return time; // nothing of this part is recorded yet
             var now = DateTime.UtcNow - c.VideoStartUtc;
             if (!c.HasSound && now.TotalSeconds > c.VideoSeconds + StallSeconds) now = TimeSpan.FromSeconds(c.VideoSeconds + StallSeconds);
             return now > TimeSpan.Zero ? time + now : time;
@@ -288,33 +291,10 @@ public sealed class RecorderEngine : IDisposable
         _elapsedBeforeCurrentSegment = TimeSpan.Zero;
         _parts = 0;
         IsZoomed = PictureStopped = IsFallingBehind = false;
-        _stalls = _raised = 0;
+        _stalls = _raised = _endedInARow = 0;
+        _gaveUp = false;
 
-        async Task CaptureAsync(double seconds)
-        {
-            var segment = _current = StartSegment();
-            try { await WaitForFirstFrameAsync(segment, seconds); }
-            catch { Abort(segment); _current = null; throw; }
-        }
-        try { await CaptureAsync(6); }
-        catch
-        {
-            // Something is not as it was when it was tested (new driver, graphics chip in use, ...): test everything again.
-            Ffmpeg.NoteText("the capture did not start with the known settings, everything is tested again");
-            Ffmpeg.ForgetCaptureMethods();
-            StartCache.Forget("encoder");
-            settings.Encoder = null;
-            await FindEncoderAndMethodAsync(settings);
-            FitToPc(settings);
-            try { await CaptureAsync(10); }
-            catch when (IsWebcamOn)
-            {
-                // Whatever went wrong: the recording is more important than the webcam.
-                DropWebcam();
-                await FindEncoderAndMethodAsync(settings);
-                await CaptureAsync(10);
-            }
-        }
+        await BeginAsync();
         IsRecording = true;
         IsPaused = false;
         WriteReportHead(settings);
@@ -334,6 +314,64 @@ public sealed class RecorderEngine : IDisposable
         var (w, h) = CaptureCommand.TargetSize(settings);
         _fitNote = $"PC is slow: recording {w} x {h} with {fits} pictures per second instead of {settings.Fps}, so the picture does not stop.";
         settings.Fps = fits;
+    }
+
+    /// <summary>
+    /// The first part, with the first way that really gives pictures. What does not work is remembered, so the next recording does not wait for it.
+    /// </summary>
+    private async Task BeginAsync()
+    {
+        var s = _settings!;
+        bool encoderTested = false;
+        for (int attempt = 1; ; attempt++)
+        {
+            FitToPc(s);
+            try
+            {
+                _current = await StartWorkingPartAsync();
+                return;
+            }
+            catch (Exception ex)
+            {
+                if (_stopping) throw;
+                Ffmpeg.NoteText($"start {attempt} with {CaptureCommand.FriendlyName(_method)}{(IsWebcamOn ? " and webcam" : "")} gave no picture: {Tail(ex.Message).Replace('\n', ' ')}");
+                if (NextWay(markBad: true)) continue;
+                if (IsWebcamOn)
+                {
+                    // Whatever went wrong: the recording is more important than the webcam.
+                    DropWebcam();
+                    await FindEncoderAndMethodAsync(s);
+                    continue;
+                }
+                if (encoderTested) throw;
+                // Something is not as it was when it was tested (new driver, graphics chip in use, ...): test everything again, once.
+                encoderTested = true;
+                Ffmpeg.ForgetCaptureMethods(all: true);
+                StartCache.Forget("encoder");
+                s.Encoder = null;
+                await FindEncoderAndMethodAsync(s);
+            }
+        }
+    }
+
+    /// <summary>Starts a part and gives it back when its first pictures are there. Otherwise nothing of it is left.</summary>
+    private async Task<Segment> StartWorkingPartAsync()
+    {
+        var part = StartSegment();
+        try { await WaitForFirstFrameAsync(part, 5); return part; }
+        catch { Abort(part); throw; }
+    }
+
+    /// <summary>Goes on with the next way to capture. False = there is none.</summary>
+    private bool NextWay(bool markBad)
+    {
+        var s = _settings!;
+        var ways = Ffmpeg.Ways(s);
+        int next = ways.IndexOf((_method, s.PlainInputs)) + 1;
+        if (markBad) Ffmpeg.MarkBad(s, _method);
+        if (next <= 0 || next >= ways.Count) return false;
+        (_method, s.PlainInputs) = ways[next];
+        return true;
     }
 
     private async Task FindEncoderAndMethodAsync(RecordingSettings settings)
@@ -356,18 +394,17 @@ public sealed class RecorderEngine : IDisposable
     private async Task WaitForFirstFrameAsync(Segment segment, double limit)
     {
         var process = segment.Process!;
-        for (int i = 0; segment.FirstFrameUtc == null; i++)
+        string Said() { lock (_ffmpegLog) return segment.Log.Length > 0 ? Tail(segment.Log.ToString()) : "no message from FFmpeg"; }
+        // The picture has to arrive in the file too. Only the clock of the first one is not enough: it can stop right after it.
+        var watch = Stopwatch.StartNew();
+        double mixed = 0;
+        while (segment.FirstFrameUtc == null || segment.VideoSeconds <= 0)
         {
-            if (_stopping || _giveUp || process.HasExited || i >= limit * 20)
-                throw new InvalidOperationException("Recording could not start.\n\n" + Tail(LogText()));
+            if (segment.FirstFrameUtc != null && mixed == 0) mixed = watch.Elapsed.TotalSeconds;
+            if (_stopping || _giveUp) throw new OperationCanceledException();
+            if (process.HasExited || watch.Elapsed.TotalSeconds > (mixed > 0 ? mixed + 5 : limit))
+                throw new InvalidOperationException((segment.FirstFrameUtc == null ? "No picture came from the screen.\n" : "The screen gave a picture, but nothing was recorded.\n") + Said());
             await Task.Delay(50);
-        }
-        // With a webcam also check that the mixed picture really arrives in the file.
-        for (int i = 0; i < 80 && segment.Camera != null && segment.VideoSeconds <= 0; i++)
-        {
-            if (_stopping || _giveUp || process.HasExited || i == 79)
-                throw new InvalidOperationException("Recording with webcam could not start.\n\n" + Tail(LogText()));
-            await Task.Delay(100);
         }
     }
 
@@ -395,7 +432,7 @@ public sealed class RecorderEngine : IDisposable
     private void DropWebcam()
     {
         IsWebcamOn = false;
-        _settings!.WebcamEnabled = false;
+        _settings!.WebcamEnabled = _settings.PlainInputs = false;
         StopCamera();
         Warning = "The webcam could not be added, so recording runs WITHOUT it.";
     }
@@ -472,7 +509,7 @@ public sealed class RecorderEngine : IDisposable
     /// </summary>
     public async Task ToggleWebcamAsync()
     {
-        if (!IsRecording || IsPaused || _settings == null || _switch == 1) return;
+        if (!IsRecording || IsPaused || _settings == null) return;
         if (_settings.Webcam == null) throw new InvalidOperationException("No webcam was found on this PC.");
         if (IsWebcamOn)
         {
@@ -480,12 +517,19 @@ public sealed class RecorderEngine : IDisposable
             StopCamera();
             return;
         }
-        if (!TrySwitch()) return;
+        // Something else is being changed: a click must not simply do nothing.
+        var wait = Stopwatch.StartNew();
+        while (!TrySwitch())
+        {
+            if (wait.Elapsed.TotalSeconds > 8 || _stopping) throw new InvalidOperationException("The recording is just being repaired. Please press the webcam button again in a moment.");
+            await Task.Delay(50);
+        }
         try
         {
-            IsWebcamOn = true;
+            if (!IsRecording || IsPaused || _stopping || _current is not { } part) return;
             StartCamera();
-            if (_current?.Camera != null) return;
+            IsWebcamOn = true;
+            if (part.Camera != null) return;
             if (!await _camera!.WaitForPictureAsync(TimeSpan.FromSeconds(20)))
             {
                 var problem = Cameras.ProblemText(_camera.Error);
@@ -493,13 +537,21 @@ public sealed class RecorderEngine : IDisposable
                 StopCamera();
                 throw new InvalidOperationException(problem + " The recording continues without it.");
             }
-            if (!IsRecording || _stopping || _current == null) return;
-            var settings = _settings.Clone();
-            settings.WebcamEnabled = true;
-            var method = await Ffmpeg.FindCaptureMethodAsync(_ffmpegPath, settings);
-            await CloseSegmentAsync();
-            _method = method;
-            _current = StartSegment();
+            if (!IsRecording || _stopping || _current != part) return;
+            // The running part goes on until the new one, with a place for the webcam, really has pictures.
+            var (method, plain) = (_method, _settings.PlainInputs);
+            _settings.WebcamEnabled = true;
+            _method = await Ffmpeg.FindCaptureMethodAsync(_ffmpegPath, _settings);
+            FitToPc(_settings);
+            while (!await ReplaceAsync(part, running: true))
+            {
+                if (_stopping || _giveUp) return;
+                if (NextWay(markBad: true)) continue;
+                (_method, _settings.PlainInputs) = (method, plain);
+                IsWebcamOn = _settings.WebcamEnabled = false;
+                StopCamera();
+                throw new InvalidOperationException("The webcam could not be added on this PC. The recording continues without it.");
+            }
         }
         finally { EndSwitch(); }
     }
@@ -658,6 +710,7 @@ public sealed class RecorderEngine : IDisposable
             }
             lock (_ffmpegLog)
             {
+                if (segment.Log.Length < 4000) segment.Log.AppendLine(e.Data);
                 _ffmpegLog.AppendLine(e.Data);
                 if (_ffmpegLog.Length > 20000) _ffmpegLog.Remove(0, 10000);
             }
@@ -729,6 +782,9 @@ public sealed class RecorderEngine : IDisposable
     private int _stalls, _raised;
     private DateTime _lastStallUtc;
 
+    /// <summary>The capture could not be repaired. The recording has to be stopped now; what was recorded is saved. Comes on another thread.</summary>
+    public event Action<string>? GaveUp;
+
     private async Task WatchAsync()
     {
         long before = Environment.TickCount64;
@@ -745,25 +801,29 @@ public sealed class RecorderEngine : IDisposable
                 before = now;
                 if (!IsRecording || IsPaused || _stopping || _switch == 1 || _current is not { Process: { } process } part) { slow = calm = 0; continue; }
                 if (part != watched) (watched, slow, calm) = (part, 0, 0);
-                if (process.HasExited) { await RestartEndedAsync(); continue; }
-                // This loop was late itself: the whole PC stood still or was in standby.
-                if (step > 1.5) { Interlocked.Exchange(ref part.MovedAt, now); continue; }
+                if (process.HasExited) { await RestartEndedAsync(); before = Environment.TickCount64; continue; }
+                // This loop was late itself: the whole PC stood still or was in standby. That time does not count, but everything before it does.
+                if (step > 1.5) { Interlocked.Add(ref part.MovedAt, (long)(step * 1000)); continue; }
 
                 double quiet = (now - Interlocked.Read(ref part.MovedAt)) / 1000.0, running = (DateTime.UtcNow - part.VideoStartUtc).TotalSeconds;
-                double behind = running - part.VideoSeconds;
-                double patience = part.VideoSeconds > 0 ? StallSeconds : 10; // the very first picture may take a while
-                if (quiet >= patience)
+                double behind = running - part.VideoSeconds, rate = part.CaptureRate();
+                // Two signs of a dead capture: the file does not grow, or no picture comes from the screen any more. In the second case FFmpeg
+                // may go on with the last picture for ever, so the file alone proves nothing. Neither has anything to do with a slow PC.
+                double patience = part.VideoSeconds > 0 ? StallSeconds : 6;
+                bool dead = running > 7 && rate == 0;
+                if (quiet >= patience || dead)
                 {
                     if (told != part)
                     {
                         told = part;
                         PictureStopped = true;
-                        Report($"  at {Elapsed:mm\\:ss}: NO NEW PICTURE for {quiet:0} s; the sound {(part.HasSound ? "goes on" : "is off")}");
+                        Report($"  at {Elapsed:mm\\:ss}: NO NEW PICTURE, the file {(quiet >= 1 ? $"does not grow for {quiet:0} s" : "only repeats the last one")}; the sound {(part.HasSound ? "goes on" : "is off")}");
+                        ReportLog(part);
                         _ = ReportLoadAsync();
                         SaveReport();
                         Notice?.Invoke("The picture has stopped. ApnaRecorder is starting it again" + (part.HasSound ? ", your voice is still recorded." : "."), true);
                     }
-                    if (quiet >= patience + RepairSeconds - StallSeconds) { await RepairAsync(part); told = null; }
+                    if (dead || quiet >= patience + RepairSeconds - StallSeconds) { await RepairAsync(part); told = null; before = Environment.TickCount64; }
                     continue;
                 }
                 if (told == part) // it came back by itself
@@ -773,7 +833,8 @@ public sealed class RecorderEngine : IDisposable
                     Report($"  at {Elapsed:mm\\:ss}: pictures come again by themselves");
                 }
 
-                bool tooSlow = running > 8 && (behind > 2.5 || part.CaptureRate() < part.Fps * 0.75);
+                if (running > 15 && quiet < 1) _proven = (_method, _settings!.PlainInputs);
+                bool tooSlow = running > 8 && (behind > 2.5 || rate < part.Fps * 0.75);
                 slow = tooSlow ? slow + step : Math.Max(0, slow - step * 2);
                 IsFallingBehind = slow >= 2 || IsFallingBehind && slow > 0;
                 // Every picture that is missing is filled with a repeated one, which costs time too. So a slow PC falls behind more and more,
@@ -782,6 +843,8 @@ public sealed class RecorderEngine : IDisposable
                 {
                     slow = 0;
                     if (PcFit.Lower(part.Fps) is { } lower) await StepDownAsync(part, lower, behind);
+                    else if (behind > 15) await RepairAsync(part); // nothing less is possible, but it must not run away from the clock
+                    before = Environment.TickCount64;
                     continue;
                 }
                 // It was only another program for a moment. But not again and again on a PC that cannot do it.
@@ -791,10 +854,18 @@ public sealed class RecorderEngine : IDisposable
                     calm = 0;
                     _raised++;
                     await StepUpAsync(part, normal);
+                    before = Environment.TickCount64;
                 }
             }
             catch (Exception ex) { Report("  watching: " + ex.Message); }
         }
+    }
+
+    private void ReportLog(Segment part)
+    {
+        string log;
+        lock (_ffmpegLog) log = part.Log.ToString();
+        foreach (var line in log.Split('\n').Select(l => l.Trim()).Where(l => l.Length > 0).Distinct().Take(5)) Report("    FFmpeg: " + (line.Length > 200 ? line[..200] : line));
     }
 
     private async Task StepDownAsync(Segment part, int fps, double behind)
@@ -810,8 +881,14 @@ public sealed class RecorderEngine : IDisposable
             _settings!.Fps = fps;
             _settings.SaveWork = true;
             if (from > 30) PcFit.Learn(_settings, _method, fps);
-            bool done = await ReplaceAsync(part, running: true);
-            if (!done) { _settings.Fps = from; Report("  the slower capture did not start, the old one goes on"); return; }
+            if (!await ReplaceAsync(part, running: true))
+            {
+                if (_stopping || _giveUp) return;
+                // Two at the same time are too much for this PC, or the old one is not healthy. So the old one goes first.
+                Report("  the slower capture did not start beside the old one, so the old one is ended first");
+                await RepairPartAsync(part, "with " + fps + " pictures per second");
+                return;
+            }
             IsFallingBehind = false;
             Notice?.Invoke($"PC is slow: now recording {fps} pictures per second, so the picture does not stop.", false);
         }
@@ -839,28 +916,45 @@ public sealed class RecorderEngine : IDisposable
             _stalls++;
             _lastStallUtc = DateTime.UtcNow;
             string how = "the same way"; // the third time in a short while something else is tried, which may be heavier
-            if (_settings!.Fps > 30) { _settings.Fps = 30; PcFit.Learn(_settings, _method, 30); how = "with 30 pictures per second"; }
-            else if (_stalls > 2 && NextMethod() is { } other) { _method = other; how = "with " + CaptureCommand.FriendlyName(other); }
+            if (part.VideoSeconds <= 0 && NextWay(markBad: true)) how = "with " + CaptureCommand.FriendlyName(_method); // it never worked
+            else if (_settings!.Fps > 30) { _settings.Fps = 30; PcFit.Learn(_settings, _method, 30); how = "with 30 pictures per second"; }
+            else if (_stalls > 2 && NextWay(markBad: false)) how = "with " + CaptureCommand.FriendlyName(_method);
             else if (_stalls > 1 && PcFit.Lower(_settings.Fps) is { } lower) { _settings.Fps = lower; how = $"with {lower} pictures per second"; }
-            if (_camera is { } camera) camera.SaveWork = true;
-            _settings.SaveWork = true;
-            Report($"  at {Elapsed:mm\\:ss}: starting the capture again, {how}");
-            if (!await ReplaceAsync(part, running: false)) return;
-            PictureStopped = IsFallingBehind = false;
-            double missing = (Environment.TickCount64 - Interlocked.Read(ref part.MovedAt)) / 1000.0;
-            Report($"  at {Elapsed:mm\\:ss}: pictures come again, {missing:0.0} s were without; " + (part.HasSound ? "the last picture stays for that time, the sound is complete" : "that time is left out of the video"));
-            Notice?.Invoke("The picture is back. " + (part.HasSound ? $"For {missing:0} seconds the video shows the last picture, the sound is complete." : $"{missing:0} seconds are not in the video."), false);
+            await RepairPartAsync(part, how);
         }
         finally { EndSwitch(); SaveReport(); }
     }
 
-    /// <summary>The way to capture after the one that hangs, if it is not a much heavier one.</summary>
-    private CaptureMethod? NextMethod()
+    private async Task RepairPartAsync(Segment part, string how)
     {
-        var all = CaptureCommand.Candidates(_settings!);
-        int next = all.IndexOf(_method) + 1;
-        return next > 0 && next < all.Count && all[next] != CaptureMethod.Gdi ? all[next] : null;
+        if (_camera is { } camera) camera.SaveWork = true;
+        _settings!.SaveWork = true;
+        PictureStopped = true;
+        Report($"  at {Elapsed:mm\\:ss}: starting the capture again, {how}");
+        if (!await ReplaceAsync(part, running: false)) return;
+        PictureStopped = IsFallingBehind = false;
+        double missing = Math.Max(0, (DateTime.UtcNow - part.VideoStartUtc).TotalSeconds - part.VideoSeconds);
+        Report($"  at {Elapsed:mm\\:ss}: pictures come again, {missing:0.0} s were without; " + (part.HasSound ? "the last picture stays for that time, the sound is complete" : "that time is left out of the video"));
+        Notice?.Invoke("The picture is back. " + (part.HasSound ? $"For {missing:0} seconds the video shows the last picture, the sound is complete." : $"{missing:0} seconds are not in the video."), false);
     }
+
+    /// <summary>So many starts in a row without a picture, and the recording is ended. It must never go on for half an hour with nothing in it.</summary>
+    private const int MostTries = 6;
+
+    private void GiveUp(Segment? part)
+    {
+        if (_stopping || _gaveUp) return;
+        _gaveUpAt = Elapsed;
+        _gaveUp = true;
+        Report($"  at {Elapsed:mm\\:ss}: GAVE UP after {MostTries} tries. The recording ends here and everything until now is saved.");
+        SaveReport();
+        GaveUp?.Invoke("The screen could not be recorded any more, so the recording was stopped. Everything until then is saved.");
+    }
+    private bool _gaveUp;
+    private TimeSpan _gaveUpAt;
+    /// <summary>The last way to capture that gave pictures for a while in this recording.</summary>
+    private (CaptureMethod Method, bool Plain)? _proven;
+    private int _endedInARow;
 
     /// <summary>
     /// Starts a new part and ends the old one in the moment in which the new one has its first picture. Until then the old part goes on
@@ -872,11 +966,11 @@ public sealed class RecorderEngine : IDisposable
         if (!running) await KillAsync(old); // it holds the graphics chip
         for (int attempt = 1; !_stopping && !_giveUp; attempt++)
         {
-            Segment? next = null;
+            // While the PC is locked nothing can be captured. That is no error, and it may take an hour.
+            if (!running && SystemInterop.IsScreenLocked()) { await Task.Delay(500); attempt = 0; continue; }
             try
             {
-                next = StartSegment();
-                await WaitForFirstFrameAsync(next, 10);
+                var next = await StartWorkingPartAsync();
                 old.Duration = Positive(next.VideoStartUtc - old.VideoStartUtc);
                 // Without sound there is nothing to keep from the time without pictures.
                 if (!running && !old.HasSound && old.Duration.TotalSeconds > old.VideoSeconds) old.Duration = TimeSpan.FromSeconds(old.VideoSeconds);
@@ -890,11 +984,16 @@ public sealed class RecorderEngine : IDisposable
             }
             catch (Exception ex)
             {
-                if (next != null) Abort(next);
-                if (running || _stopping || _giveUp) return false;
-                Report($"  try {attempt} did not work: {ex.Message.Trim().Split('\n').Last().Trim()}");
-                if (attempt >= 2 && NextMethod() is { } other) _method = other;
-                for (int i = 0; i < Math.Min(5, attempt) * 10 && !_stopping && !_giveUp; i++) await Task.Delay(100);
+                if (_stopping || _giveUp) return false;
+                Report($"  try {attempt}{(IsWebcamOn ? " with webcam" : "")}, {CaptureCommand.FriendlyName(_method)}, did not work: {Tail(ex.Message).Replace('\n', ' ')}");
+                if (running) return false;
+                if (attempt >= MostTries) { GiveUp(old); return false; }
+                // The webcam must not be the reason that nothing is recorded.
+                if (attempt == 3 && IsWebcamOn) { Report("  going on without the webcam"); DropWebcam(); }
+                // First back to what already worked in this recording, only then something that was never tried here.
+                else if (attempt == 1 && _proven is { } proven && proven != (_method, _settings!.PlainInputs)) (_method, _settings.PlainInputs) = proven;
+                else if (attempt >= 2) NextWay(markBad: false);
+                for (int i = 0; i < Math.Min(attempt, 4) * 5 && !_stopping && !_giveUp; i++) await Task.Delay(100);
             }
         }
         return false;
@@ -924,12 +1023,16 @@ public sealed class RecorderEngine : IDisposable
     /// </summary>
     private async Task RestartEndedAsync()
     {
-        if (DateTime.UtcNow < _nextRestartUtc || !TrySwitch()) return;
+        if (DateTime.UtcNow < _nextRestartUtc || SystemInterop.IsScreenLocked() || !TrySwitch()) return;
         try
         {
             if (_current is not { } part) return;
             // While the PC stays locked every try fails, so do not try too often.
-            _nextRestartUtc = DateTime.UtcNow.AddSeconds(part.FirstFrameUtc == null ? 4 : 1);
+            _nextRestartUtc = DateTime.UtcNow.AddSeconds(part.FirstFrameUtc == null ? 3 : 1);
+            _endedInARow = part.VideoSeconds > 3 ? 0 : _endedInARow + 1;
+            ReportLog(part);
+            if (_endedInARow >= MostTries) { await CloseSegmentAsync(); GiveUp(null); return; }
+            if (_endedInARow >= 2) NextWay(markBad: false);
             // It never worked with the camera. If it did before, something else is wrong, for example the PC is locked: the webcam stays.
             if (part.Camera != null && part.VideoSeconds > 0) _mixedWebcam = true;
             else if (part.Camera != null && !_mixedWebcam) { Report($"  at {Elapsed:mm\\:ss}: the video did not start with the webcam, going on without it"); DropWebcam(); }
@@ -955,6 +1058,7 @@ public sealed class RecorderEngine : IDisposable
         StopAudio(segment, endedUtc);
         await FinishAsync(segment);
 
+        if (!HasVideo(segment) && IsRecording) Report($"  a part of {segment.Duration.TotalSeconds:0.0} s has no picture and was left out");
         if (HasVideo(segment))
         {
             _elapsedBeforeCurrentSegment += segment.Duration;
