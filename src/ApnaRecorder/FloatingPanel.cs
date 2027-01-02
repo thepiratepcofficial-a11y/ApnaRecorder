@@ -55,7 +55,7 @@ public abstract class FloatingPanel : Form
     /// <summary>The user wants to see side panel, drawing tools, live webcam window and countdown in the video too.</summary>
     public static bool InVideo { get; private set; }
 
-    /// <summary>False for short messages: they are never in a video or screenshot.</summary>
+    /// <summary>False for short messages and for the webcam window: they are never in a video. (The webcam itself is, once.)</summary>
     protected virtual bool MayBeSeen => true;
 
     /// <summary>Works at once, also in a running recording.</summary>
@@ -68,7 +68,7 @@ public abstract class FloatingPanel : Form
     private static void Apply(bool seen)
     {
         foreach (var panel in Application.OpenForms.OfType<FloatingPanel>().Where(p => p.MayBeSeen && p.IsHandleCreated))
-            SetWindowDisplayAffinity(panel.Handle, seen ? 0u : 0x11);
+            SetWindowDisplayAffinity(panel.Handle, seen ? 0u : 0x11); // only what is recorded changes; on the screen they stay
         Countdown.Current?.SetSeen(seen);
     }
 
@@ -86,6 +86,68 @@ public abstract class FloatingPanel : Form
             takePicture();
         }
         finally { Apply(true); }
+    }
+
+    [DllImport("user32.dll")] private static extern bool GetWindowDisplayAffinity(IntPtr window, out uint affinity);
+
+    /// <summary>Windows before version 2004 cannot leave a single window out of a recording.</summary>
+    protected bool IsLeftOut => GetWindowDisplayAffinity(Handle, out uint now) && now == 0x11;
+
+    // ------------------------------------------------------------- always in front
+
+    [DllImport("user32.dll")] private static extern IntPtr GetWindow(IntPtr window, uint which);
+    [DllImport("user32.dll")] private static extern bool IsWindowVisible(IntPtr window);
+    [DllImport("user32.dll")] private static extern bool IsIconic(IntPtr window);
+    [DllImport("user32.dll")] private static extern bool ShowWindow(IntPtr window, int how);
+    [DllImport("user32.dll")] private static extern int GetWindowLong(IntPtr window, int index);
+    [DllImport("user32.dll")] private static extern bool GetWindowRect(IntPtr window, out Edges edges);
+    [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr window, out uint process);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern int GetClassName(IntPtr window, System.Text.StringBuilder name, int length);
+    [DllImport("dwmapi.dll")] private static extern int DwmGetWindowAttribute(IntPtr window, int attribute, out int value, int size);
+    [StructLayout(LayoutKind.Sequential)] private struct Edges { public int Left, Top, Right, Bottom; }
+
+    private static readonly HashSet<IntPtr> Stronger = new(); // windows that stay above us, like the start menu: no use in fighting them
+
+    /// <summary>
+    /// Side panel, drawing tools and webcam window stay in front of every program for the whole recording. Called about once a second: a program
+    /// that puts itself in front of everything, or "Show desktop", would otherwise hide them for good.
+    /// </summary>
+    public static void KeepInFront()
+    {
+        // From the back to the front: the drawing area must not cover the buttons.
+        var ours = Application.OpenForms.Cast<Form>().Where(f => f is FloatingPanel or DrawOverlay && f.Visible && f.IsHandleCreated && !f.IsDisposed)
+            .OrderBy(f => f is DrawOverlay ? 0 : f is CameraWindow ? 1 : 2).ToList();
+        if (ours.Count == 0) return;
+        bool lost = false;
+        foreach (var form in ours)
+        {
+            if (IsIconic(form.Handle)) { ShowWindow(form.Handle, 4); lost = true; } // SHOWNOACTIVATE
+            if ((GetWindowLong(form.Handle, -20) & 0x8) == 0 || Above(form) != IntPtr.Zero) lost = true;
+        }
+        if (!lost) return;
+        foreach (var form in ours) SetWindowPos(form.Handle, new IntPtr(-1), 0, 0, 0, 0, 0x1 | 0x2 | 0x10); // NOSIZE | NOMOVE | NOACTIVATE
+        foreach (var form in ours) if (Above(form) is var still && still != IntPtr.Zero && Control.FromHandle(still) == null) Stronger.Add(still);
+    }
+
+    /// <summary>A window that covers this one and should not.</summary>
+    private static IntPtr Above(Form form)
+    {
+        GetWindowRect(form.Handle, out var own);
+        int steps = 0;
+        for (var w = GetWindow(form.Handle, 3); w != IntPtr.Zero && steps++ < 500; w = GetWindow(w, 3)) // the next one towards the front
+        {
+            if (!IsWindowVisible(w) || Stronger.Contains(w) || !GetWindowRect(w, out var r)) continue;
+            if (r.Left >= own.Right || r.Right <= own.Left || r.Top >= own.Bottom || r.Bottom <= own.Top) continue;
+            GetWindowThreadProcessId(w, out uint process);
+            // Our own windows are in the order the user put them, only the drawing area must not be above the buttons.
+            if (process == Environment.ProcessId) { if (form is not DrawOverlay && Control.FromHandle(w) is DrawOverlay) return w; continue; }
+            try { if (DwmGetWindowAttribute(w, 14, out int cloaked, 4) == 0 && cloaked != 0) continue; } catch { /* no DWM */ } // not really visible
+            var name = new System.Text.StringBuilder(64);
+            GetClassName(w, name, 64);
+            if (name.ToString() is "#32768" or "tooltips_class32") continue; // an open menu or a hint goes away by itself
+            return w;
+        }
+        return IntPtr.Zero;
     }
 
     [DllImport("user32.dll")] private static extern bool SetWindowPos(IntPtr window, IntPtr after, int x, int y, int w, int h, uint flags);
