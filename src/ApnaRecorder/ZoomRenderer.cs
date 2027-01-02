@@ -20,12 +20,12 @@ public static class ZoomRenderer
     public sealed record Part(string File, double Seconds);
 
     /// <param name="startView">Picture part visible when this video starts (full picture = not zoomed).</param>
-    /// <param name="webcamBox">Webcam picture inside the video; it stays in place while the rest zooms.</param>
+    /// <param name="webcam">Webcam picture inside the video, from which second on; it stays in place while the rest zooms.</param>
     /// <param name="webcamVisible">Seconds during which the webcam picture was on. Null = always.</param>
     /// <returns>The files that make up the video, in order.</returns>
     public static async Task<List<Part>> RenderAsync(string ffmpeg, string video, string workFolder, double duration,
         RectangleF startView, IReadOnlyList<ZoomStep> steps, RecordingSettings s, CaptureMethod method,
-        Rectangle? webcamBox, IReadOnlyList<(double From, double To)>? webcamVisible = null, Action<double>? progress = null, Action<string>? report = null)
+        IReadOnlyList<(double At, Rectangle Box)>? webcam, IReadOnlyList<(double From, double To)>? webcamVisible = null, Action<double>? progress = null, Action<string>? report = null)
     {
         var (w, h) = CaptureCommand.TargetSize(s);
         var full = new RectangleF(0, 0, w, h);
@@ -57,7 +57,7 @@ public static class ZoomRenderer
                     int i = pieces.IndexOf(p);
                     p.Rendered = Path.Combine(folder, $"zoomed{i}.mp4");
                     void Moved(double sec) { done[i] = Math.Min(sec, p.End - p.Start); progress?.Invoke(Math.Clamp(done.Sum() / total, 0, 1)); }
-                    Task Render(bool hardware) => RenderPieceAsync(ffmpeg, p, w, h, startView, steps, s, method, webcamBox, webcamVisible ?? new[] { (0.0, duration) }, hardware, Moved);
+                    Task Render(bool hardware) => RenderPieceAsync(ffmpeg, p, w, h, startView, steps, s, method, webcam, webcamVisible ?? new[] { (0.0, duration) }, hardware, Moved);
                     if (!byChip) { await Render(false); return; }
                     try { await Render(true); }
                     catch (Exception ex)
@@ -171,7 +171,7 @@ public static class ZoomRenderer
     // ------------------------------------------------------------ rendering
 
     private static async Task RenderPieceAsync(string ffmpeg, Piece piece, int w, int h, RectangleF startView,
-        IReadOnlyList<ZoomStep> steps, RecordingSettings s, CaptureMethod method, Rectangle? cam,
+        IReadOnlyList<ZoomStep> steps, RecordingSettings s, CaptureMethod method, IReadOnlyList<(double At, Rectangle Box)>? webcam,
         IReadOnlyList<(double From, double To)> camVisible, bool byChip, Action<double> progress)
     {
         var graph = new StringBuilder();
@@ -180,31 +180,50 @@ public static class ZoomRenderer
         string zoom = $"zoompan=z='{w}/({Glide(startView, steps, piece, r => r.Width)})':" +
                       $"x='{Glide(startView, steps, piece, r => r.X)}':y='{Glide(startView, steps, piece, r => r.Y)}':" +
                       $"d=1:s={w}x{h}:fps={s.Fps}";
-        // Only while the camera was really on; otherwise a piece of the unzoomed screen would stick there.
-        var shown = camVisible.Where(v => v.To > piece.Start && v.From < piece.End).ToList();
-        if (cam is { } c && shown.Count > 0)
+        // Only while the camera was really on; otherwise a piece of the unzoomed screen would stick there. Once for each place it had.
+        var places = new List<(Rectangle Box, List<(double From, double To)> Shown)>();
+        for (int i = 0; webcam != null && i < webcam.Count; i++)
         {
-            string cut = "";
-            if (s.WebcamLook.HasOutline && s.WebcamLook.Shape is not (OverlayMask.Rectangle or OverlayMask.Square))
+            double begin = webcam[i].At, end = i + 1 < webcam.Count ? webcam[i + 1].At : double.MaxValue;
+            // Half a picture earlier, so the picture in which it changes belongs to one place only.
+            var shown = camVisible.Select(v => (From: Math.Max(v.From, begin - 0.5 / s.Fps), To: Math.Min(v.To, end - 0.5 / s.Fps)))
+                .Where(v => v.To > v.From && v.To > piece.Start && v.From < piece.End).ToList();
+            if (shown.Count > 0) places.Add((webcam[i].Box, shown));
+        }
+        if (places.Count > 0)
+        {
+            bool cutOut = s.WebcamLook.HasOutline && s.WebcamLook.Shape is not (OverlayMask.Rectangle or OverlayMask.Square);
+            if (cutOut)
             {
                 // Around a round picture the zoomed screen has to be visible.
-                var file = piece.Rendered + ".mask";
+                var (c, file) = (places[0].Box, piece.Rendered + ".mask");
                 await File.WriteAllBytesAsync(file, EditorShape.Mask(new Overlay { Mask = s.WebcamLook.Shape }, c.Width, c.Height));
                 mask = $"-f rawvideo -pixel_format gray -video_size {c.Width}x{c.Height} -framerate {s.Fps} -i {Ffmpeg.Quote(file)} ";
-                cut = ",format=yuva420p[whole];[whole][1:v]alphamerge";
             }
             // The webcam is already in the recorded picture. It is cut out for its fixed place, and its old place is filled with the colours beside it,
             // or the zoom would show it a second time, larger and behind the first.
-            string enable = EnableDuring(shown, piece.Start);
-            const int Rim = 4; // the encoder smears its edge a little
-            int left = Math.Max(0, c.X - Rim), top = Math.Max(0, c.Y - Rim), wide = Math.Min(w - left, c.Width + 2 * Rim), high = Math.Min(h - top, c.Height + 2 * Rim);
-            int strip = Math.Min(32, left >= 32 ? 32 : Math.Max(0, w - left - wide)) / 2 * 2, from = left >= 32 ? left - strip : left + wide;
-            if (strip >= 8)
-                graph.Append($",split=3[base][beside][camsrc];[beside]crop={strip}:{high}:{from}:{top},scale=8:{high}:flags=area,scale={wide}:{high}:flags=bilinear[fill];" +
-                             $"[base][fill]overlay={left}:{top}:enable='{enable}'[full];");
-            else graph.Append(",split[full][camsrc];");
-            graph.Append($"[camsrc]crop={c.Width}:{c.Height}:{c.X}:{c.Y}{cut}[cam];[full]{zoom}[z];[z][cam]overlay={c.X}:{c.Y}" +
-                         $":enable='{enable}'");
+            var onTop = new StringBuilder();
+            string screen = "full0", zoomed = "z0";
+            graph.Append($",split={places.Count + 1}[full0]{string.Concat(places.Select((_, i) => $"[src{i}]"))};");
+            if (cutOut && places.Count > 1) graph.Append($"[1:v]split={places.Count}{string.Concat(places.Select((_, i) => $"[mask{i}]"))};");
+            for (int i = 0; i < places.Count; i++)
+            {
+                var (c, shown) = places[i];
+                string enable = EnableDuring(shown, piece.Start);
+                const int Rim = 4; // the encoder smears its edge a little
+                int left = Math.Max(0, c.X - Rim), top = Math.Max(0, c.Y - Rim), wide = Math.Min(w - left, c.Width + 2 * Rim), high = Math.Min(h - top, c.Height + 2 * Rim);
+                int strip = Math.Min(32, left >= 32 ? 32 : Math.Max(0, w - left - wide)) / 2 * 2, from = left >= 32 ? left - strip : left + wide;
+                if (strip >= 8)
+                {
+                    graph.Append($"[{screen}]split[base{i}][beside{i}];[beside{i}]crop={strip}:{high}:{from}:{top},scale=8:{high}:flags=area,scale={wide}:{high}:flags=bilinear[fill{i}];" +
+                                 $"[base{i}][fill{i}]overlay={left}:{top}:enable='{enable}'[full{i + 1}];");
+                    screen = $"full{i + 1}";
+                }
+                onTop.Append($";[src{i}]crop={c.Width}:{c.Height}:{c.X}:{c.Y}{(cutOut ? $",format=yuva420p[whole{i}];[whole{i}][{(places.Count > 1 ? $"mask{i}" : "1:v")}]alphamerge" : "")}[cam{i}];" +
+                             $"[{zoomed}][cam{i}]overlay={c.X}:{c.Y}:enable='{enable}'{(i < places.Count - 1 ? $"[z{i + 1}]" : "")}");
+                zoomed = $"z{i + 1}";
+            }
+            graph.Append($"[{screen}]{zoom}[z0]{onTop}");
         }
         else
             graph.Append("," + zoom);
