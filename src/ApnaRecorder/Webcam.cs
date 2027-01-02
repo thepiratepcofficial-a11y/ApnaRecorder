@@ -588,7 +588,7 @@ public sealed class CameraFeed : IDisposable
         CameraEffect? effect = null; // the person finder is only loaded when it is needed
         byte[]? changed = null;
         long personAt = 0; // when a person was found last
-        long workedAt = 0;
+        long workedAt = 0, foundAt = 0;
         try
         {
             while (true)
@@ -603,7 +603,9 @@ public sealed class CameraFeed : IDisposable
                 workedAt = Environment.TickCount64;
                 effect ??= new CameraEffect();
                 changed ??= new byte[picture.Length];
-                effect.Apply(picture, changed, _rawSize, look);
+                // Finding the person is most of the work. Nine times a second is enough for somebody who talks.
+                effect.Apply(picture, changed, _rawSize, look, keepPerson: SaveWork && workedAt - foundAt < 105);
+                if (!effect.Kept) foundAt = workedAt;
                 EffectProblem = effect.Problem;
                 // For a moment nobody is found (a quick turn, a hand in front of the camera): without this the person would vanish and
                 // come back. After a second nobody is there, and only the background is shown.
