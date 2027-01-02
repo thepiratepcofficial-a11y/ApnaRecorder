@@ -110,7 +110,7 @@ public sealed partial class MainForm : Form
     private NotePanel? _note;
     private bool _showCamera = true; // live webcam picture on the screen while recording
 
-    /// <summary>Version from ApnaRecorder.csproj, e.g. 0.8.0.</summary>
+    /// <summary>Version from ApnaRecorder.csproj, e.g. 0.8.1.</summary>
     public static readonly string Version = Application.ProductVersion.Split('+')[0];
     private DateTime _lastZoomRecenterUtc = DateTime.MinValue;
     private readonly System.Windows.Forms.Timer _deviceTimer = new() { Interval = 1200 }; // waits until Windows has finished connecting a device
@@ -120,7 +120,7 @@ public sealed partial class MainForm : Form
 
     public MainForm()
     {
-        Text = $"ApnaRecorder {Version} - free HD screen recorder";
+        Text = _caption = $"ApnaRecorder {Version} - free HD screen recorder";
         ClientSize = new Size(this.Dpi(1180), this.Dpi(830));
         MinimumSize = new Size(this.Dpi(620), this.Dpi(480));
         // Small laptop screens: use the height that is there, the pages scroll.
@@ -512,6 +512,7 @@ public sealed partial class MainForm : Form
 
     private async Task StartRecordingAsync()
     {
+        _saving.Visible = false;
         if (_engine is { IsRecording: true } || _busy) return;
         _busy = true;
         var clicked = DateTime.UtcNow;
@@ -738,6 +739,17 @@ public sealed partial class MainForm : Form
         _status.Text = text + "\n" + saved;
     }
 
+    private readonly SavePanel _saving = new();
+    private string _caption = "";
+
+    private static string Length(TimeSpan t) => t.TotalHours >= 1 ? $"{(int)t.TotalHours}:{t:mm\\:ss} hours" : $"{(int)t.TotalMinutes}:{t:ss} minutes";
+
+    private void ShowSaving()
+    {
+        _side.Enabled = false; // the pages are below it
+        _saving.Begin();
+    }
+
     private async Task StopRecordingAsync()
     {
         if (_starting) { CancelStart(); return; }
@@ -748,21 +760,38 @@ public sealed partial class MainForm : Form
         {
             _stop.Enabled = false;
             _pause.Enabled = false;
-            _status.Text = "Finishing video (mixing audio)...";
+            _status.Text = "Saving the video...";
             _uiTimer.Stop();
+            ShowSaving();
             WindowState = FormWindowState.Normal;
-            var finalPath = await _engine.StopAsync(text =>
+            var engine = _engine;
+            engine.Saving += state =>
             {
-                try { BeginInvoke(() => { if (_busy) _status.Text = text; }); } catch (InvalidOperationException) { }
-            });
+                try
+                {
+                    BeginInvoke(() =>
+                    {
+                        if (!_busy || _engine != engine) return;
+                        _saving.Progress(state);
+                        Text = $"{_saving.Percent} % - saving the video"; // also readable in the taskbar
+                        if (_tray != null) _tray.Text = $"ApnaRecorder - saving the video, {_saving.Percent} %";
+                    });
+                }
+                catch (InvalidOperationException) { /* closing */ }
+            };
+            var finalPath = await _engine.StopAsync();
             _busy = false; // late progress messages must not replace the result
             _timer.Text = "00:00:00";
             _timer.ForeColor = Ui.Ink;
             _status.Text = $"Saved in {_engine.SavingTime.TotalSeconds:0.0} s: {finalPath}\n{_engine.Smoothness}" + (_engine.Warning == null ? "" : "\n" + _engine.Warning);
             RefreshHistory();
+            Arrange();
+            _saving.Done(finalPath, $"{Length(_engine.VideoLength)}, {new FileInfo(finalPath).Length / 1048576.0:0} MB, saved in {_engine.SavingTime.TotalSeconds:0} seconds\nFolder: {Path.GetDirectoryName(finalPath)}" +
+                (_engine.Warning == null ? "" : "\n" + _engine.Warning));
         }
         catch (Exception ex)
         {
+            _saving.Visible = false;
             _status.Text = "Stop failed - see message.";
             MessageBox.Show(this, ex.Message, "ApnaRecorder", MessageBoxButtons.OK, MessageBoxIcon.Warning);
         }
@@ -770,6 +799,7 @@ public sealed partial class MainForm : Form
         {
             _busy = false;
             if (_tray != null) _tray.Text = "ApnaRecorder";
+            (Text, _side.Enabled) = (_caption, true);
             WindowState = FormWindowState.Normal;
             Activate();
             _engine?.Dispose();
@@ -937,6 +967,13 @@ public sealed partial class MainForm : Form
         ShowCameraState(_engine);
         _bar?.SetLevels(_engine.MicLevel, _engine.SystemLevel);
         if (_engine.IsRecording && !_busy && _recorded is { } recorded && (_bar == null || _bar.IsDisposed || !_bar.Visible)) ShowOverlayBar(recorded); // it has to be there
+        // Pictures come but the window does not show them: a new window does.
+        if (_cameraWindow is { IsStuck: true })
+        {
+            Diary.Add("The webcam window stood still, although pictures came; it was opened again");
+            CloseCameraWindow();
+            OpenCameraWindow(_engine);
+        }
         if (_engine.PictureStopped) _bar?.SetProblem("NO PICTURE", true);
         else _bar?.SetProblem(_engine.IsFallingBehind ? "PC SLOW" : _engine.Fps < _chosenFps ? $"{_engine.Fps} FPS" : "", false);
         if (_tray != null && _engine.IsRecording)
