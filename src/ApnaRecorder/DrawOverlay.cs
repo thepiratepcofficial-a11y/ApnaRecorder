@@ -6,7 +6,8 @@ namespace ApnaRecorder;
 /// On-screen drawing for tutorials: pen, highlight marker, line, arrow, box,
 /// oval, text and eraser. The drawings are part of the recording; the tool
 /// bar is not. "Mouse" lets clicks through to the app below while the
-/// drawings stay visible. Esc or Exit closes.
+/// drawings stay visible. Only Exit (or Draw in the side panel) closes it; Esc changes to "Mouse".
+/// It covers all monitors and stays in front of every program.
 /// </summary>
 public sealed class DrawOverlay : LayeredSurface
 {
@@ -20,9 +21,9 @@ public sealed class DrawOverlay : LayeredSurface
     public DrawOverlay()
     {
         var screen = Screen.FromPoint(Cursor.Position);
-        Bounds = screen.Bounds;
+        Bounds = SystemInformation.VirtualScreen;
         Text = "ApnaRecorder drawing";
-        CreateSurface(screen.Bounds.Size);
+        CreateSurface(Size);
         _board = new DrawBoard(Surface);
         _palette = new DrawPalette(_board);
         _palette.PlaceOn(screen);
@@ -31,6 +32,16 @@ public sealed class DrawOverlay : LayeredSurface
         _palette.UndoClicked += () => Present(_board.Undo());
         _palette.ClearClicked += () => Present(_board.Clear());
         _palette.ExitClicked += Close;
+        _front.Tick += (_, _) => FloatingPanel.KeepInFront();
+        _front.Start();
+    }
+
+    private readonly System.Windows.Forms.Timer _front = new() { Interval = 800 };
+
+    protected override void WndProc(ref Message m)
+    {
+        if (m.Msg == 0x2E0) return; // WM_DPICHANGED: the size is that of the monitors, whatever their scaling
+        base.WndProc(ref m);
     }
 
     protected override void OnShown(EventArgs e)
@@ -76,7 +87,7 @@ public sealed class DrawOverlay : LayeredSurface
         if (e.KeyCode == Keys.Escape)
         {
             if (_board.IsTyping) Present(_board.Finish());
-            else Close();
+            else SetMouseMode(true); // closing by accident would take the tools and the drawing away
         }
         else if (e.KeyCode == Keys.Enter && _board.IsTyping)
             Present(e.Shift ? _board.Type('\n') : _board.Finish());
@@ -90,6 +101,7 @@ public sealed class DrawOverlay : LayeredSurface
     protected override void OnFormClosed(FormClosedEventArgs e)
     {
         base.OnFormClosed(e);
+        _front.Dispose();
         _palette.Dispose();
         _board.Dispose();
     }
