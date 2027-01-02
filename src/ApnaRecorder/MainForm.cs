@@ -18,7 +18,7 @@ public sealed partial class MainForm : Form
     private readonly Label _regionLabel = Plain("No area selected");
 
     private readonly FlatCombo _quality = new(), _fps = new(), _resolution = new(), _zoomFactor = new();
-    private readonly Label _slowPc = Plain();
+    private readonly Label _slowPc = Plain(), _blurHint = Plain();
     private readonly Toggle _cursor = new() { Text = "Record mouse pointer", Checked = true };
     private readonly Toggle _highlight = new() { Text = "Show clicks", Hint = "Left click red, right click blue", Checked = true };
     private readonly Toggle _zoomFollow = new() { Text = "Zoom follows the mouse" };
@@ -105,12 +105,13 @@ public sealed partial class MainForm : Form
     private bool _pauseBusy, _cameraProblemShown, _effectProblemShown;
     private CameraPreviewForm? _cameraPreview;
     private CameraWindow? _cameraWindow;
-    private Point? _cameraPlace; // where the user dragged it to
+    private PointF? _cameraPlace; // where the user dragged it to, also for the next recordings
+    private AreaFrame? _frame;
     private RecordingSettings? _recorded;
     private NotePanel? _note;
     private bool _showCamera = true; // live webcam picture on the screen while recording
 
-    /// <summary>Version from ApnaRecorder.csproj, e.g. 0.8.2.</summary>
+    /// <summary>Version from ApnaRecorder.csproj, e.g. 0.8.3.</summary>
     public static readonly string Version = Application.ProductVersion.Split('+')[0];
     private DateTime _lastZoomRecenterUtc = DateTime.MinValue;
     private readonly System.Windows.Forms.Timer _deviceTimer = new() { Interval = 1200 }; // waits until Windows has finished connecting a device
@@ -189,7 +190,17 @@ public sealed partial class MainForm : Form
         _testMic.Click += async (_, _) => await TestMicrophoneAsync();
         _testSpeaker.Click += (_, _) => TestSpeaker();
         _testWebcam.Click += (_, _) => TestWebcam();
-        _webcamBackground.SelectedIndexChanged += (_, _) => WebcamLookChanged();
+        _webcamBackground.SelectedIndexChanged += (_, _) =>
+        {
+            if (PcFit.Small && _webcamBackground.SelectedIndex == (int)CameraBackground.Blur && !_blurAnyway)
+            {
+                if (!_blurTakenOut) { _blurTakenOut = true; _webcamBackground.SelectedIndex = 0; return; }
+                _blurAnyway = true; // chosen once more, although it was explained
+            }
+            WebcamLookChanged();
+            ShowBlurHint();
+        };
+        ShowBlurHint();
         _webcamColour.Click += (_, _) => ChooseWebcamColour();
         _webcamShape.SelectedIndexChanged += (_, _) => WebcamOutlineChanged();
         _webcamBorder.SelectedIndexChanged += (_, _) => WebcamOutlineChanged();
@@ -501,7 +512,23 @@ public sealed partial class MainForm : Form
         }
         if (settings.Kind != CaptureKind.Window)
             settings.SourceSize = settings.Area.Size;
+        settings.WebcamPlace = _cameraPlace ?? AboveTaskbar(settings);
         return settings;
+
+        // Lower right corner, but not over the clock. With all monitors: on the main one.
+        static PointF? AboveTaskbar(RecordingSettings s)
+        {
+            if (s.Kind == CaptureKind.Window || s.Area.Width < 1 || s.Area.Height < 1) return null;
+            var screen = s.Kind == CaptureKind.AllMonitors ? Screen.PrimaryScreen! : Screen.FromRectangle(s.Area);
+            var room = Rectangle.Intersect(s.Area, screen.WorkingArea);
+            var (w, h) = CaptureCommand.TargetSize(s);
+            double zoom = s.Area.Width / (double)w, camW, camH;
+            var box = CaptureCommand.WebcamBox(s);
+            (camW, camH) = (box.Width * zoom, box.Height * zoom);
+            if (room.Width < camW * 1.2 || room.Height < camH * 1.2) return null;
+            double freeW = Math.Max(1, s.Area.Width - camW), freeH = Math.Max(1, s.Area.Height - camH);
+            return new PointF((float)((room.Right - s.Area.X - camW - 16 * zoom) / freeW), (float)((room.Bottom - s.Area.Y - camH - 16 * zoom) / freeH));
+        }
 
         void UseMonitor(RecordingSettings target, Screen screen)
         {
@@ -528,6 +555,7 @@ public sealed partial class MainForm : Form
             _start.Enabled = false;
             if (_minimizeOnStart.Checked) WindowState = FormWindowState.Minimized; // at once, so it is clear that something happens
             if (Ffmpeg.IsPrepared(settings)) _preparing?.Cancel(); // only a second look at something known
+            else _preparing?.CancelAfter(3800); // nobody waits longer; the recording looks for the best way while it runs
             _cameraProblemShown = _effectProblemShown = false;
             // An editor that plays or saves a video takes the graphics chip away from the recording.
             foreach (var editor in Application.OpenForms.OfType<EditorForm>()) editor.StopPlaying();
@@ -548,6 +576,8 @@ public sealed partial class MainForm : Form
                 try { BeginInvoke(async () => { if (_engine == engine) await StopAfterFailureAsync(engine, text); }); } catch (InvalidOperationException) { /* closing */ }
             };
             _starting = _stop.Enabled = true; // Stop cancels
+            if (settings.Kind == CaptureKind.Region)
+                try { _frame = new AreaFrame(settings.Area); _frame.Show(); } catch (Exception ex) { Diary.Add("The frame cannot be shown: " + ex.Message); }
             await engine.StartAsync(settings, (tests, camera) => CountDownAsync(settings, engine, tests, camera));
             if (_cancelStart) throw new OperationCanceledException(); // Stop was pressed while the first picture was awaited
             _starting = false;
@@ -571,6 +601,12 @@ public sealed partial class MainForm : Form
                            (_engine.Warning ?? "Ctrl+Shift+P pause, Ctrl+Shift+Z zoom, Ctrl+Shift+S stop.");
             ShowOverlayBar(settings);
             _uiTimer.Start();
+            if (_tellBlur && settings.WebcamEnabled)
+            {
+                // The room can be seen now, and the user has to know that.
+                _tellBlur = false;
+                ShowNote("Background blur is off, so this PC stays fast. Your room can be seen in the webcam picture. To get blur back: Webcam > Background > Blurred.", 9000);
+            }
             if (_tray != null)
             {
                 _tray.Text = "ApnaRecorder - recording";
@@ -894,7 +930,8 @@ public sealed partial class MainForm : Form
         _bar?.Dispose();
         _bar = null;
         CloseCameraWindow();
-        _cameraPlace = null;
+        _frame?.Dispose();
+        _frame = null;
         _note?.Close();
         _clicks?.Dispose();
         _clicks = null;
@@ -1089,8 +1126,12 @@ public sealed partial class MainForm : Form
         public int WebcamBorderIndex { get; set; }
         public int WebcamBorderColour { get; set; } = Color.White.ToArgb();
         public int WebcamBackgroundIndex { get; set; }
+        /// <summary>Blur was chosen on a small PC after it was explained what it costs.</summary>
+        public bool BlurAnyway { get; set; }
         public int WebcamColour { get; set; } = CameraLook.Original.Colour.ToArgb();
         public bool ShowCamera { get; set; } = true;
+        public float? WebcamX { get; set; }
+        public float? WebcamY { get; set; }
         public bool MinimizeOnStart { get; set; } = true;
         /// <summary>Null in the settings of 0.7.2 and older.</summary>
         public int? CountdownIndex { get; set; }
@@ -1138,8 +1179,11 @@ public sealed partial class MainForm : Form
                 WebcamBorderIndex = _webcamBorder.SelectedIndex,
                 WebcamBorderColour = _borderColour.ToArgb(),
                 WebcamBackgroundIndex = _webcamBackground.SelectedIndex,
+                BlurAnyway = _blurAnyway,
                 WebcamColour = _colour.ToArgb(),
                 ShowCamera = _showCamera,
+                WebcamX = _cameraPlace?.X,
+                WebcamY = _cameraPlace?.Y,
                 MinimizeOnStart = _minimizeOnStart.Checked,
                 CountdownIndex = _countdown.SelectedIndex,
                 PointerInPicture = CaptureCommand.PointerInPicture,
@@ -1189,8 +1233,11 @@ public sealed partial class MainForm : Form
             _webcamBorder.SelectedIndex = Math.Clamp(saved.WebcamBorderIndex, 0, _webcamBorder.Items.Count - 1);
             _borderColour = Color.FromArgb(255, Color.FromArgb(saved.WebcamBorderColour));
             _webcamBackground.SelectedIndex = Math.Clamp(saved.WebcamBackgroundIndex, 0, _webcamBackground.Items.Count - 1);
+            _blurAnyway = saved.BlurAnyway;
+            if (PcFit.Small && _webcamBackground.SelectedIndex == (int)CameraBackground.Blur && !_blurAnyway) (_blurTakenOut, _tellBlur, _webcamBackground.SelectedIndex) = (true, true, 0);
             _colour = Color.FromArgb(255, Color.FromArgb(saved.WebcamColour));
             _showCamera = saved.ShowCamera;
+            if (saved is { WebcamX: >= 0 and <= 1, WebcamY: >= 0 and <= 1 }) _cameraPlace = new PointF(saved.WebcamX.Value, saved.WebcamY.Value);
             if (saved.CountdownIndex is { } countdown) // new in 0.7.3: before that, minimizing starts switched on
             {
                 _countdown.SelectedIndex = Math.Clamp(countdown, 0, _countdown.Items.Count - 1);
@@ -1279,14 +1326,13 @@ public sealed partial class MainForm : Form
     {
         if (_recorded is not { } settings) return;
 
-        var box = CaptureCommand.WebcamBox(settings).Size;
-        var area = settings.Kind == CaptureKind.Window ? Screen.PrimaryScreen!.Bounds
-            : settings.Kind == CaptureKind.AllMonitors ? Screen.PrimaryScreen!.Bounds : settings.Area;
-        double zoom = settings.Kind == CaptureKind.Window ? 1 : settings.Area.Width / (double)CaptureCommand.TargetSize(settings).W;
-        var window = _cameraWindow = new CameraWindow(box, area, zoom, settings.WebcamLook.Shape);
+        var (w, h) = CaptureCommand.TargetSize(settings);
+        var area = settings.Kind == CaptureKind.Window ? WindowEnumerator.WindowBounds(settings.WindowHandle) : settings.Area;
+        if (area.Width < 50 || area.Height < 50) area = new Rectangle(Screen.PrimaryScreen!.Bounds.Location, new Size(w, h)); // the window is minimized
+        // What the live window shows is what will be in the video: same picture, same size, same place.
+        var window = _cameraWindow = new CameraWindow(CaptureCommand.WebcamBox(settings), area, new Size(w, h), settings.WebcamLook.Shape);
         window.HideClicked += () => ShowCameraWindow(false);
-        if (_cameraPlace is { } place) window.MoveTo(place);
-        window.MovedByUser += p => _cameraPlace = p;
+        window.MovedByUser += _ => { _cameraPlace = window.Place; engine.MoveWebcam(window.Place); SaveSettings(); };
         window.FormClosing += (_, _) => engine.CameraPicture -= window.ShowPicture;
         // It appears together with its first picture, never empty.
         window.FirstPicture += () =>
@@ -1294,6 +1340,14 @@ public sealed partial class MainForm : Form
             if (_cameraWindow != window || window.IsDisposed) return;
             if (window.WouldBeRecorded)
             {
+                if (CameraWindow.Direct)
+                {
+                    // Perhaps only this kind of window: once more with the usual one.
+                    CameraWindow.Direct = false;
+                    Diary.Add("This Windows cannot leave the direct webcam window out of the video, so the usual one is shown");
+                    BeginInvoke(() => { if (_cameraWindow == window) { CloseCameraWindow(); ShowCameraState(engine); } });
+                    return;
+                }
                 // Else the webcam is in the video twice.
                 Diary.Add("This Windows cannot leave the live webcam window out of the video, so the window is not shown");
                 BeginInvoke(() => { if (_cameraWindow == window) ShowCameraWindow(false); });
@@ -1338,6 +1392,19 @@ public sealed partial class MainForm : Form
         ShowSketch();
         if (_engine is { IsRecording: true }) _status.Text = "The webcam shape changes with the next recording.";
         else if (_cameraPreview != null) TestWebcam(); // opens again in the new shape
+    }
+
+    // Blur takes a large part of a small processor, so there it goes back to "As it is" by itself. Who chooses it once more keeps it.
+    private bool _blurAnyway, _blurTakenOut, _tellBlur;
+
+    private void ShowBlurHint()
+    {
+        bool blur = _webcamBackground.SelectedIndex == (int)CameraBackground.Blur;
+        string text = !PcFit.Small ? "" : blur ? "Blur makes this PC slow while recording. \"As it is\" keeps it fast."
+            : _blurTakenOut && !_blurAnyway && _webcamBackground.SelectedIndex == 0 ? "Set to \"As it is\": blur would make this PC slow. If you still want it, choose Blurred once more." : "";
+        _blurHint.Text = text;
+        _webcamCard.Show(_blurHint, text.Length > 0);
+        _pages[2].Arrange();
     }
 
     /// <summary>Also works while the camera is running, in the test window and in the recording.</summary>
