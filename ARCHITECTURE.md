@@ -108,6 +108,8 @@ no pixel work on the CPU.
 - After a cut inside one recording both sides show the same screen. A crossfade, wipe, circle or dissolve between two equal
   pictures cannot be seen. When both clips come from the same file, the crossfade gets darker in the middle, wipes get a
   bright line, circle and dissolve go through black. The length stays the same, preview and export use the same graph.
+- The tests use the real mix with a webcam pipe (`ProbeCaptureAsync`). `Ffmpeg.Ways` is the order for this PC; a way that failed is left out for
+  30 days (`StartCache` kind "bad"), "Check my PC" forgets that. "+plain" is the webcam mix without patch 0007.
 - `FindCaptureMethodAsync` tries every method twice and never remembers a slow one, so one failed test cannot slow down a whole day.
 
 ### A recording that watches itself (`RecorderEngine.WatchAsync`, `PcFit.cs`)
@@ -119,8 +121,12 @@ with a repeated one, which costs time too, so a PC that is a little too slow fal
   (`setpts` prints the clock for every 15th one)?
 - **Too slow** (more than 2.5 s behind, or less than 75 % of the pictures) for 6 s: 60 → 30 pictures per second; below 30 after 12 s → 20 → 15.
   After 90 s without trouble back to 30, at most twice. The size stays, or the parts could not be joined.
-- **No new picture** for 3 s: message, side panel and tray. After 5 s the capture is ended and started again; the third time in 5 minutes
-  with another capture method.
+- **Dead capture** (since v0.8.0 never taken for a slow PC): the file does not grow for 3 s, or no picture comes from the screen any more
+  although the file grows. The second case exists because FFmpeg repeats the last picture for ever while the webcam goes on. Message, side panel
+  and tray; after 5 s the process is ended (`KillAsync`) and a new one started; the third time in 5 minutes with another capture method.
+- `ReplaceAsync` tries at most 6 times: the same way, the way that already worked in this recording (`_proven`), then the next ones, from the third
+  on without the webcam. After that `GaveUp`: the clock stands still, `MainForm` stops, saves and says it. A locked PC is no failure.
+- A new part counts only when a picture of it is in the file (`WaitForFirstFrameAsync`). Switching the webcam keeps the old part until then.
 - `ReplaceAsync`: the new part starts first. The old one is ended at the moment of the new first picture, and its sound runs until then.
   So nothing of the voice is lost, and the last picture stays in the gap. Without sound the gap is left out.
 - All files count time in 1/15360 s (`CaptureCommand.TimeScale`), or parts with 60 and 20 pictures per second cannot be joined by copying.
@@ -182,6 +188,14 @@ The capture always records the full picture. `RecorderEngine` stores only time a
 zoom. On Stop, `ZoomRenderer` cuts the video at key frames around the zoomed ranges,
 renders only those with `zoompan` (pieces of about 10 seconds side by side, because the filter uses one core), and joins everything with stream copy. The parts must have the same
 H.264 header (`Mp4File.AvcConfig`); if they do not, the whole segment is rendered.
+
+### Look of the windows (`Ui.cs`, `Icons.cs`, `MainLayout.cs`)
+
+- All parts are own small controls of WinForms (`FlatButton`, `Toggle`, `FlatCombo`, `FlatSlider`, `PickCard`, `CardPanel`, `PagePanel`), no extra library.
+  Sizes are written for 100 % and multiplied with `Dpi()` when they are placed, so nothing is scaled twice.
+- `MainForm.cs` has what the window does, `MainLayout.cs` how it looks. `Ui` has the light and dark colours, `EditorUi` those of the editor, which is always dark.
+- Icons are SVG paths drawn with GDI+, no icon font (Windows 10 does not have the newer one).
+- `Waveform` reads each sound once, one after the other with idle priority, 50 values per second. `TimelineView` paints it.
 
 ### Editor
 
