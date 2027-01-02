@@ -85,8 +85,12 @@ public sealed class RecordingSettings
     public string? SystemDeviceId { get; set; }
     public double SystemVolume { get; set; } = 1.0; // 0.0 - 1.5
 
-    /// <summary>Show the webcam in a small picture-in-picture box (bottom-right).</summary>
+    /// <summary>Show the webcam in a small picture-in-picture box.</summary>
     public bool WebcamEnabled { get; set; }
+
+    /// <summary>Where the webcam is in the video, the same as its live window on the screen: 0,0 = upper left corner, 1,1 = lower right corner.
+    /// Without pixels, so it stays right for every size. Null = lower right corner with a small distance.</summary>
+    public PointF? WebcamPlace { get; set; }
 
     public CameraDevice? Webcam { get; set; }
 
